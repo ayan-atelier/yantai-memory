@@ -6,7 +6,7 @@ import { createMemory } from './modules/memory.js';
 
 export async function createMemoryApp() {
   const host = createHost(), store = createStore(host);
-  const panel = createPanel('yt-memory-dialog', '叙事记忆', { version: '0.4.3' });
+  const panel = createPanel('yt-memory-dialog', '叙事记忆', { version: '0.4.4' });
   const controlKey = Symbol.for('yantai.control.registry.v1');
   let memory = null, alive = true, ownerWork = Promise.resolve(), reconciling = 0;
 
@@ -36,7 +36,7 @@ export async function createMemoryApp() {
   const registry = globalThis[controlKey] || (globalThis[controlKey] = { version: 1, modules: new Map() });
   if (!(registry.modules instanceof Map)) registry.modules = new Map();
   const controlModule = {
-    id: 'yantai-memory', label: '叙事记忆', version: '0.4.3', schemaVersion: 1, namespace: 'yantai',
+    id: 'yantai-memory', label: '叙事记忆', version: '0.4.4', schemaVersion: 1, namespace: 'yantai',
     inspect() {
       const status = memory?.status?.() || syncBridge.status();
       const enabled = moduleEnabled();
@@ -53,7 +53,7 @@ export async function createMemoryApp() {
         ],
       };
     },
-    async setEnabled(value) {
+    async setEnabled(value, meta) {
       const enabled = Boolean(value);
       if (enabled === moduleEnabled() && Boolean(memory) === enabled) return enabled;
       store.patch({ controlEnabled: enabled });
@@ -66,7 +66,10 @@ export async function createMemoryApp() {
         await reconcile();
       }
       await render();
-      globalThis.dispatchEvent?.(new CustomEvent('yantai:control:updated'));
+      const detail = meta && typeof meta === 'object'
+        ? { id: controlModule.id, moduleKey: 'memory', enabled, ...meta }
+        : undefined;
+      globalThis.dispatchEvent?.(new CustomEvent('yantai:control:updated', detail ? { detail } : undefined));
       return enabled;
     },
     open() { open(); },
@@ -74,14 +77,33 @@ export async function createMemoryApp() {
   registry.modules.set(controlModule.id, controlModule);
   globalThis.dispatchEvent?.(new CustomEvent('yantai:control:updated'));
 
+  async function enableFromUser() {
+    const stMate = registry.modules.get('st-mate');
+    if (stMate && typeof stMate.setModuleEnabled === 'function') {
+      await stMate.setModuleEnabled('memory', true);
+      if (!moduleEnabled() || !memory) {
+        await controlModule.setEnabled(true, { source: 'user' });
+      }
+      return;
+    }
+    const ctx = host.context?.();
+    const cfg = ctx?.extensionSettings?.st_mate;
+    if (cfg && typeof cfg === 'object') {
+      if (!cfg.modules || typeof cfg.modules !== 'object') cfg.modules = {};
+      cfg.modules.memory = true;
+      ctx?.saveSettingsDebounced?.();
+    }
+    await controlModule.setEnabled(true, { source: 'user' });
+  }
+
   async function render() {
     if (!alive || !panel.dialog.open) return;
     if (!moduleEnabled() || hasLegacy() || !memory) {
       panel.content.replaceChildren(node('h3', !moduleEnabled() ? '叙事记忆已关闭' : hasLegacy() ? '检测到旧版砚台扩展冲突' : '正在加载记忆…'));
       if (!moduleEnabled()) {
         panel.content.append(
-          node('p', '当前已在 ST伴侣设置中关闭叙事记忆；聊天记录与已有记忆世界书均完整保留。', 'yt-notice'),
-          button('立即开启叙事记忆', () => void controlModule.setEnabled(true), 'yt-button yt-button-primary'),
+          node('p', '当前已在 SillyTavern 伴侣设置中关闭叙事记忆；聊天记录与已有记忆世界书均完整保留。', 'yt-notice'),
+          button('立即开启叙事记忆', () => void enableFromUser(), 'yt-button yt-button-primary'),
         );
         return;
       }
