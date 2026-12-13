@@ -116,6 +116,22 @@ const JDMEngine = (() => {
       });
     }
 
+    async applyManualEdit(edits) {
+      if (this.running) throw new Error('记忆正在整理中，请等当前整理完成后再保存手动修改。');
+      return this.serial(async () => {
+        const context = this.a.context();
+        if (!context) throw new Error('请先打开一个角色聊天。');
+        const loaded = await this.a.load(context);
+        const rounds = C.roundsFrom(context.messages, this.configuration().stripCardMemory !== false);
+        const res = C.applyManualMemoryEdit(loaded.state, rounds, edits);
+        if (!res.changed) {
+          return { changed: false, state: loaded.state, memory: res.memory };
+        }
+        const saved = await this.a.save(context, res.state, loaded, () => this.current(context.key));
+        return { changed: true, state: saved, memory: C.materialize(saved) };
+      });
+    }
+
     async run(manual = false) {
       if (this.running) return this.running;
       this.cancelReason = '';

@@ -193,6 +193,7 @@ export async function createMemory({ host, store, ui }) {
   let needsSyncAfterPause = false;
   let statusText = '新聊天自动启用记忆，默认每 3 轮归档一次。', statusKind = 'info', injectionText = '等待下一次生成校验注入状态';
   let allRows = false, draftSettings = null, draftPreset = null;
+  let recordEditDraft = null;
   let historyPlan = null;
   let renameOpenKey = '', renameDraft = '';
   const noteDrafts = new Map(), cleanups = [];
@@ -276,7 +277,7 @@ export async function createMemory({ host, store, ui }) {
 
   const refresh = async ({ force = false } = {}) => {
     if (!alive || !target?.isConnected) return;
-    if (!force && hasFocusedInputInPanel()) return;
+    if (!force && (hasFocusedInputInPanel() || recordEditDraft)) return;
     await render(target);
   };
 
@@ -704,16 +705,426 @@ export async function createMemory({ host, store, ui }) {
       noteDrafts.delete(chat.key);
       report('修订备注已保存，将在下次整理时应用。', 'success');
     }));
-    noteDetails.append(field.wrap, saveNoteBtn);
+    const noteActionRow = node('div', undefined, 'yt-inline');
+    noteActionRow.append(saveNoteBtn);
+    if (memory.through > 0) {
+      noteActionRow.append(button('直接手动编辑记忆 →', action(async () => {
+        recordEditDraft = createRecordEditDraft(view);
+        pane = 'records';
+        await refresh({ force: true });
+      })));
+    }
+    noteDetails.append(field.wrap, noteActionRow);
     box.append(noteDetails);
+  }
+
+  function createRecordEditDraft(view) {
+    const mem = view.memory;
+    const usesCompact = Boolean(mem.compact && mem.compact.through === mem.through && mem.compact.summary);
+    const usesChapters = Boolean((mem.chapters && mem.chapters.length > 0) || mem.openChapter);
+    return {
+      chatKey: view.chat.key,
+      revision: view.state.revision || '',
+      usesCompact,
+      compactSummary: mem.compact?.summary || '',
+      usesChapters,
+      chapters: C.clone(mem.chapters || []),
+      openChapter: mem.openChapter ? C.clone(mem.openChapter) : null,
+      summary: mem.summary || '',
+      scene: {
+        time: mem.scene?.time || '',
+        location: mem.scene?.location || '',
+        presentText: Array.isArray(mem.scene?.present) ? mem.scene.present.join('、') : '',
+        secretsText: Array.isArray(mem.scene?.secrets) ? mem.scene.secrets.join('\n') : '',
+      },
+      threads: C.clone(mem.threads || []),
+      removedThreadIds: new Set(),
+      events: C.clone(mem.events || []),
+      removedEventRounds: new Set(),
+      expandedEditRounds: new Set(),
+    };
+  }
+
+  function buildManualEditPayloadFromDraft(draft) {
+    const present = String(draft.scene?.presentText || '')
+      .split(/[、,，；;]+/)
+      .map(s => s.trim())
+      .filter(Boolean);
+    const secrets = String(draft.scene?.secretsText || '')
+      .split(/\r?\n/)
+      .map(s => s.trim())
+      .filter(Boolean);
+    const time = String(draft.scene?.time || '').trim();
+    const location = String(draft.scene?.location || '').trim();
+    const scene = (time || location || present.length || secrets.length)
+      ? { time, location, present, secrets }
+      : null;
+
+    const payload = {
+      scene,
+      threads: draft.threads.filter(t => !draft.removedThreadIds.has(t.id)),
+      removedThreadIds: [...draft.removedThreadIds],
+      events: draft.events.filter(ev => !draft.removedEventRounds.has(ev.round)),
+      removedEventRounds: [...draft.removedEventRounds],
+    };
+    if (draft.usesCompact) {
+      payload.compactSummary = draft.compactSummary;
+    }
+    if (draft.usesChapters) {
+      payload.chapters = draft.chapters;
+      payload.openChapter = draft.openChapter;
+    } else {
+      payload.summary = draft.summary;
+    }
+    return payload;
+  }
+
+  async function saveRecordEditDraft(view) {
+    if (!recordEditDraft) return;
+    if (engine.running || generation) throw new Error('主回复或记忆整理进行中，请等完成后再保存手动修改。');
+    const beforeTokens = memoryEstimate(view);
+    const payload = buildManualEditPayloadFromDraft(recordEditDraft);
+    const res = await engine.applyManualEdit(payload);
+    recordEditDraft = null;
+    if (!res.changed) {
+      report('未检测到内容变动，已退出编辑模式。', 'info');
+      await refresh({ force: true });
+      return;
+    }
+    const afterView = await getView();
+    const afterTokens = afterView ? memoryEstimate(afterView) : 0;
+    const savedDiff = beforeTokens - afterTokens;
+    const diffNote = savedDiff > 0
+      ? `，已省 ${savedDiff.toLocaleString()} Token`
+      : savedDiff < 0
+        ? `（+${Math.abs(savedDiff).toLocaleString()} Token）`
+        : '';
+    const msg = `已保存手动修改并同步世界书（0 次请求 · 当前注入约 ${afterTokens.toLocaleString()} Token${diffNote}；修改前版本已自动备份到保险箱）。`;
+    report(msg, 'success');
+    host.toast(msg, 'success');
+    await refresh({ force: true });
+  }
+
+  function renderRecordsEditMode(box, view) {
+    const draft = recordEditDraft;
+    const mem = view.memory;
+    const makeActionBar = (top = true) => {
+      const bar = node('div', undefined, `yt-edit-bar${top ? '' : ' is-bottom'}`);
+      if (top) {
+        bar.append(node('p', '手动编辑模式（0 次模型请求）：可一次修改多处细节、结案或删去冗余条目以压低 Token；保存后立即写入世界书，后续自动整理将在此基础上续写，且原记忆会自动留一份在保险箱。', 'yt-edit-intro'));
+      }
+      const btns = node('div', undefined, 'yt-inline');
+      btns.append(
+        button('保存全部修改并同步世界书', action(async () => { await saveRecordEditDraft(view); }), true),
+        button('放弃修改', action(async () => {
+          recordEditDraft = null;
+          report('已放弃未保存的手动编辑。', 'info');
+          await refresh({ force: true });
+        })),
+      );
+      bar.append(btns);
+      return bar;
+    };
+
+    box.append(makeActionBar(true));
+
+    // 1. 当前场景与知情边界
+    const sceneSec = section('当前场景与知情边界', '清空任意项即移除对应锚点');
+    const sceneGrid = node('div', undefined, 'yt-edit-grid');
+    const fTime = inputField('当前时间', draft.scene.time);
+    fTime.input.addEventListener('input', () => { draft.scene.time = fTime.input.value; });
+    const fLoc = inputField('当前地点', draft.scene.location);
+    fLoc.input.addEventListener('input', () => { draft.scene.location = fLoc.input.value; });
+    sceneGrid.append(fTime.wrap, fLoc.wrap);
+    const fPresent = inputField('在场人物（顿号或逗号分隔）', draft.scene.presentText);
+    fPresent.input.placeholder = '例如：角色A、主角';
+    fPresent.input.addEventListener('input', () => { draft.scene.presentText = fPresent.input.value; });
+    const fSecrets = inputField('双方知情差（每行一条，删行即清除）', draft.scene.secretsText, 'textarea');
+    fSecrets.input.rows = 3;
+    fSecrets.input.placeholder = '每行一条客观知情差，例如：主角尚不知晓某人暗中调换了密信';
+    fSecrets.input.addEventListener('input', () => { draft.scene.secretsText = fSecrets.input.value; });
+    sceneSec.append(sceneGrid, fPresent.wrap, fSecrets.wrap);
+    box.append(sceneSec);
+
+    // 2. 分卷主线纪要 / 合卷浓缩视图 / 旧版平铺摘要
+    if (draft.usesCompact) {
+      const compactSec = section('合卷浓缩视图（当前生效中）', '修改后直接更新当前注入摘要；留空则自动撤销浓缩恢复分卷');
+      const fCompact = inputField('合卷浓缩摘要正文', draft.compactSummary, 'textarea');
+      fCompact.input.rows = 7;
+      fCompact.input.addEventListener('input', () => { draft.compactSummary = fCompact.input.value; });
+      compactSec.append(fCompact.wrap);
+      box.append(compactSec);
+    }
+
+    if (draft.usesChapters) {
+      const chapSec = section('分卷主线纪要', `共 ${draft.chapters.length} 卷已封存${draft.openChapter ? ' + 当前阶段' : ''} · 精简正文可直接压低 Token`);
+      if (!draft.chapters.length && !draft.openChapter) {
+        chapSec.append(node('p', '当前分卷已全部清空，可点击下方按钮补充一段阶段纪要。', 'yt-muted'));
+      }
+      draft.chapters.forEach((ch, idx) => {
+        const card = node('div', undefined, 'yt-edit-card');
+        const head = node('div', undefined, 'yt-edit-card-head');
+        head.append(node('strong', `第 ${idx + 1} 卷（第 ${ch.fromRound}—${ch.toRound} 轮）`));
+        head.append(button('删去本卷', action(async () => {
+          draft.chapters.splice(idx, 1);
+          await refresh({ force: true });
+        })));
+        const titleField = inputField('卷标题', ch.title || '');
+        titleField.input.addEventListener('input', () => { ch.title = titleField.input.value; });
+        const bodyField = inputField('卷纪要正文', ch.summary || '', 'textarea');
+        bodyField.input.rows = 5;
+        bodyField.input.addEventListener('input', () => { ch.summary = bodyField.input.value; });
+        card.append(head, titleField.wrap, bodyField.wrap);
+        chapSec.append(card);
+      });
+      if (draft.openChapter) {
+        const oc = draft.openChapter;
+        const card = node('div', undefined, 'yt-edit-card');
+        const head = node('div', undefined, 'yt-edit-card-head');
+        head.append(node('strong', `当前阶段（第 ${oc.fromRound}—${oc.toRound} 轮）`));
+        head.append(button('清空当前阶段', action(async () => {
+          draft.openChapter = null;
+          await refresh({ force: true });
+        })));
+        const titleField = inputField('阶段标题', oc.title || '');
+        titleField.input.addEventListener('input', () => { oc.title = titleField.input.value; });
+        const bodyField = inputField('当前阶段纪要正文', oc.summary || '', 'textarea');
+        bodyField.input.rows = 5;
+        bodyField.input.addEventListener('input', () => { oc.summary = bodyField.input.value; });
+        card.append(head, titleField.wrap, bodyField.wrap);
+        chapSec.append(card);
+      } else {
+        chapSec.append(button('＋ 新增当前阶段纪要', action(async () => {
+          const lastEnd = draft.chapters.at(-1)?.toRound || 0;
+          draft.openChapter = {
+            fromRound: Math.min(mem.through, lastEnd + 1),
+            toRound: mem.through,
+            title: '',
+            summary: '',
+          };
+          await refresh({ force: true });
+        })));
+      }
+      box.append(chapSec);
+    } else {
+      const sumSec = section('主线纪要（累计摘要）', '直接改写或精简正文');
+      const fSum = inputField('累计主线纪要', draft.summary, 'textarea');
+      fSum.input.rows = 7;
+      fSum.input.addEventListener('input', () => { draft.summary = fSum.input.value; });
+      sumSec.append(fSum.wrap);
+      box.append(sumSec);
+    }
+
+    // 3. 开放线程与有效约定（支持修改、标为结案、彻底删除与新增）
+    const visibleThreads = draft.threads.filter(t => !draft.removedThreadIds.has(t.id));
+    const threadSec = section('开放线程与约定管理', `共 ${visibleThreads.length} 条 · 标为「已结案」或删除可立刻减少提示词占用`);
+    const STATE_OPTIONS = [
+      ['open', '进行中（注入）'],
+      ['blocked', '受阻等待（注入）'],
+      ['dormant', '休眠暂存（注入）'],
+      ['resolved', '已结案（不占 Token）'],
+      ['dropped', '已作废（不占 Token）'],
+    ];
+
+    const renderThreadEditorCard = t => {
+      const card = node('div', undefined, 'yt-edit-card');
+      const head = node('div', undefined, 'yt-edit-card-head yt-edit-thread-head');
+      const kindSelect = node('select', undefined, 'yt-select yt-edit-compact-select');
+      for (const k of C.KINDS) {
+        const opt = node('option', k);
+        opt.value = k;
+        if (k === t.kind) opt.selected = true;
+        kindSelect.append(opt);
+      }
+      kindSelect.addEventListener('change', () => { t.kind = kindSelect.value; });
+
+      const stateSelect = node('select', undefined, 'yt-select yt-edit-compact-select');
+      const curState = t.state || 'open';
+      for (const [val, label] of STATE_OPTIONS) {
+        const opt = node('option', label);
+        opt.value = val;
+        if (val === curState) opt.selected = true;
+        stateSelect.append(opt);
+      }
+      const delBtn = button('删除', action(async () => {
+        if (t.id && mem.threads.some(orig => orig.id === t.id)) {
+          draft.removedThreadIds.add(t.id);
+        } else {
+          const i = draft.threads.indexOf(t);
+          if (i >= 0) draft.threads.splice(i, 1);
+        }
+        await refresh({ force: true });
+      }));
+      head.append(kindSelect, stateSelect, delBtn);
+
+      const fTitle = inputField('标题', t.title || '');
+      fTitle.input.addEventListener('input', () => { t.title = fTitle.input.value; });
+      const fContent = inputField('已确认内容', t.known || t.content || '', 'textarea');
+      fContent.input.rows = 2;
+      fContent.input.addEventListener('input', () => {
+        t.known = fContent.input.value;
+        t.content = fContent.input.value;
+      });
+      const subGrid = node('div', undefined, 'yt-edit-grid');
+      const initialUnknown = t.unknown || (t.due && !['未说明', '未明'].includes(t.due) ? t.due : '');
+      const fUnknown = inputField('条件／待解（可留空）', initialUnknown);
+      fUnknown.input.addEventListener('input', () => {
+        t.unknown = fUnknown.input.value;
+        t.due = '未说明';
+      });
+      const fStatus = inputField('进展简述', t.status || '');
+      fStatus.input.addEventListener('input', () => { t.status = fStatus.input.value; });
+      stateSelect.addEventListener('change', () => {
+        t.state = stateSelect.value;
+        if (['resolved', 'dropped'].includes(t.state) && (!t.status || t.status === '进行中')) {
+          t.status = t.state === 'resolved' ? '已结案' : '已作废';
+          fStatus.input.value = t.status;
+        } else if (t.state === 'open' && ['已结案', '已作废', '已手动结案', '已完成／结案'].includes(t.status)) {
+          t.status = '进行中';
+          fStatus.input.value = t.status;
+        }
+      });
+      subGrid.append(fUnknown.wrap, fStatus.wrap);
+
+      card.append(head, fTitle.wrap, fContent.wrap, subGrid);
+      return card;
+    };
+
+    const activeDraftThreads = visibleThreads.filter(t => !['resolved', 'dropped', 'superseded'].includes(t.state || 'open'));
+    const closedDraftThreads = visibleThreads.filter(t => ['resolved', 'dropped', 'superseded'].includes(t.state || 'open'));
+
+    if (!activeDraftThreads.length) {
+      threadSec.append(node('p', '当前没有进行中的线程，可点击下方按钮手动新增。', 'yt-muted'));
+    } else {
+      activeDraftThreads.forEach(t => threadSec.append(renderThreadEditorCard(t)));
+    }
+    threadSec.append(button('＋ 新增一条线程 / 约定', action(async () => {
+      draft.threads.push({
+        id: `t-manual-${C.uid()}`,
+        kind: '约定',
+        at: `第 ${mem.through} 轮`,
+        people: '未指明',
+        title: '',
+        content: '',
+        due: '未说明',
+        status: '进行中',
+        state: 'open',
+        importance: 'active',
+        known: '',
+        unknown: '',
+        nextEvidence: '',
+        lastTouchedRound: mem.through,
+        relatedEventIds: [],
+      });
+      await refresh({ force: true });
+    })));
+    if (closedDraftThreads.length) {
+      const closedWrap = node('details', undefined, 'yt-memory-advanced');
+      closedWrap.append(node('summary', `已结案／归档事项（${closedDraftThreads.length} 条 · 展开可重开或删除）`));
+      closedDraftThreads.forEach(t => closedWrap.append(renderThreadEditorCard(t)));
+      threadSec.append(closedWrap);
+    }
+    box.append(threadSec);
+
+    // 4. 逐轮事件全表（折叠式单轮编辑 + 删减冗余轮次，不影响已整理轮次进度）
+    const activeEvents = draft.events.filter(ev => !draft.removedEventRounds.has(ev.round));
+    const evSec = section('逐轮事件全表编辑', `当前保留 ${activeEvents.length} 轮记录 · 删去冗余记录不改变已归档轮数`);
+    if (activeEvents.length > 12) {
+      evSec.append(button(
+        allRows ? '收起为最近 12 轮' : `展开全部 ${activeEvents.length} 轮`,
+        action(async () => { allRows = !allRows; await refresh({ force: true }); }),
+      ));
+    }
+    const origEventMap = new Map((mem.events || []).map(e => [e.round, e]));
+    const rows = allRows ? activeEvents : activeEvents.slice(-12);
+    for (const ev of rows) {
+      const orig = origEventMap.get(ev.round);
+      const isModified = Boolean(orig && JSON.stringify(ev) !== JSON.stringify(orig));
+      const det = node('details', undefined, 'yt-edit-event-card');
+      if (draft.expandedEditRounds.has(ev.round)) det.open = true;
+      det.addEventListener('toggle', () => {
+        if (det.open) draft.expandedEditRounds.add(ev.round);
+        else draft.expandedEditRounds.delete(ev.round);
+      });
+      const sum = node('summary', undefined, 'yt-edit-event-summary');
+      const preview = String(ev.description || ev.action || '—').replace(/\s+/g, ' ').slice(0, 42);
+      sum.append(
+        node('span', `第 ${ev.round} 轮 · ${ev.time || '未明'} · ${ev.place || '未明'}`, 'yt-edit-event-meta'),
+        node('span', preview, 'yt-edit-event-preview'),
+      );
+      if (isModified) sum.append(node('span', '已修改', 'yt-pill yt-edit-badge'));
+
+      const body = node('div', undefined, 'yt-edit-event-body');
+      const rowGrid = node('div', undefined, 'yt-edit-grid');
+      const fEvTime = inputField('时间', ev.time || '');
+      fEvTime.input.addEventListener('input', () => { ev.time = fEvTime.input.value; });
+      const fEvPlace = inputField('地点', ev.place || '');
+      fEvPlace.input.addEventListener('input', () => { ev.place = fEvPlace.input.value; });
+      rowGrid.append(fEvTime.wrap, fEvPlace.wrap);
+
+      const fEvDesc = inputField('因果经过', ev.description || '', 'textarea');
+      fEvDesc.input.rows = 3;
+      fEvDesc.input.addEventListener('input', () => { ev.description = fEvDesc.input.value; });
+
+      const itemGrid = node('div', undefined, 'yt-edit-grid');
+      const fItemName = inputField('关键信物名称（留空则移除）', ev.item?.name || '');
+      const fItemReason = inputField('信物来历／归属状态', ev.item?.reason || '');
+      const syncItem = () => {
+        const name = fItemName.input.value.trim();
+        const reason = fItemReason.input.value.trim();
+        ev.item = name ? { name, reason: reason || '关键物品／归属状态' } : null;
+      };
+      fItemName.input.addEventListener('input', syncItem);
+      fItemReason.input.addEventListener('input', syncItem);
+      itemGrid.append(fItemName.wrap, fItemReason.wrap);
+
+      const fCons = inputField('暗线后果（每行一条，可留空）', (ev.consequences || []).join('\n'), 'textarea');
+      fCons.input.rows = 2;
+      fCons.input.addEventListener('input', () => {
+        ev.consequences = fCons.input.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      });
+
+      const evActions = node('div', undefined, 'yt-inline');
+      evActions.append(button(`删去第 ${ev.round} 轮事件记录`, action(async () => {
+        draft.removedEventRounds.add(ev.round);
+        draft.expandedEditRounds.delete(ev.round);
+        await refresh({ force: true });
+      })));
+
+      body.append(rowGrid, fEvDesc.wrap, itemGrid, fCons.wrap, evActions);
+      det.append(sum, body);
+      evSec.append(det);
+    }
+    box.append(evSec);
+    box.append(makeActionBar(false));
   }
 
   function renderRecords(box, view) {
     if (!view?.memory.through) {
+      recordEditDraft = null;
       box.append(node('p', '当前聊天尚无已归档记忆。对话满 3 轮或点击“立即整理”后即可在此查阅。', 'yt-empty'));
       return;
     }
+    if (recordEditDraft && recordEditDraft.chatKey !== view.chat.key) {
+      recordEditDraft = null;
+    }
+    if (recordEditDraft) {
+      renderRecordsEditMode(box, view);
+      return;
+    }
     const mem = view.memory;
+    const estTokens = memoryEstimate(view);
+
+    const toolbar = node('div', undefined, 'yt-record-toolbar');
+    toolbar.append(
+      node('span', `已归档 ${mem.through} 轮 · 当前注入约 ${estTokens.toLocaleString()} Token`, 'yt-muted'),
+      button('手动编辑记忆（0 请求）', action(async () => {
+        if (engine.running || generation) throw new Error('主回复或记忆整理进行中，请稍候再进入编辑。');
+        recordEditDraft = createRecordEditDraft(view);
+        await refresh({ force: true });
+      }), true),
+    );
+    box.append(toolbar);
 
     if (mem.scene) {
       const sceneSec = section('当前场景与知情边界', '防跨角色读心锚点');
@@ -1256,6 +1667,7 @@ export async function createMemory({ host, store, ui }) {
     historyPlan = null;
     renameOpenKey = '';
     renameDraft = '';
+    recordEditDraft = null;
     gate.cancelScheduled();
     generation = null;
     if (gate.paused()) { needsSyncAfterPause = true; return; }

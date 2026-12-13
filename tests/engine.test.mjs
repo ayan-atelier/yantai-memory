@@ -256,3 +256,118 @@ test('end-to-end /hide 1-50 reproduction: hiding floors NEVER erases worldbook m
   snap = await engine.sync();
   assert.equal(snap.memory.through, 27, 'Vault restores all 27 rounds with zero API requests!');
 });
+
+test('engine.applyManualEdit syncs edited memory directly to worldbook with 0 API calls and persists across subsequent auto-summaries', async () => {
+  const metadata = { yantai_memory_auto_enable_opt_in: true };
+  const chat = {
+    key: 'c:manual',
+    name: '许今闻',
+    id: 'manual-chat',
+    avatar: 'xu.png',
+    characterId: 0,
+    metadata,
+    context: {
+      chatMetadata: metadata,
+      characters: [{ avatar: 'xu.png', name: '许今闻', data: { extensions: { world: '' } } }],
+      updateWorldInfoList: async () => {},
+    },
+    messages: [
+      { mes: '开场白', is_user: false, name: '许今闻', is_system: false },
+      { mes: '玩家1', is_user: true, name: '清砚', is_system: false },
+      { mes: '角色1', is_user: false, name: '许今闻', is_system: false },
+      { mes: '玩家2', is_user: true, name: '清砚', is_system: false },
+      { mes: '角色2', is_user: false, name: '许今闻', is_system: false },
+      { mes: '玩家3', is_user: true, name: '清砚', is_system: false },
+      { mes: '角色3', is_user: false, name: '许今闻', is_system: false },
+    ],
+  };
+  const books = new Map();
+  const host = {
+    context: () => chat.context,
+    currentChat: () => chat,
+    saveMetadata: async () => {},
+    async request(path, options) {
+      if (path === '/api/worldinfo/get') return structuredClone(books.get(options.body.name) || { entries: {} });
+      if (path === '/api/worldinfo/edit') { books.set(options.body.name, structuredClone(options.body.data)); return { ok: true }; }
+      if (path === '/api/chats/get') return [{ chat_metadata: structuredClone(metadata) }];
+      throw new Error(`unexpected: ${path}`);
+    },
+  };
+  const cfg = () => ({
+    autoEnableNewChats: true,
+    frequency: 3,
+    batchSize: 10,
+    chapterSpan: 24,
+    historyRounds: 5,
+    depth: 12,
+    maxInputChars: 200000,
+    timeoutSeconds: 60,
+    preset: '测试预设',
+  });
+
+  let apiCalls = 0;
+  let seenManualContextInNextRun = false;
+  const storage = createStorage(host, cfg, { context: () => chat, alive: () => true, cacheBridge: { worldInfoCache: new Map() } });
+  const adapter = {
+    ...storage,
+    context: () => chat,
+    key: () => chat.key,
+    isGenerating: () => false,
+    payload: async (_c, messages) => ({ messages }),
+    request: async payload => {
+      apiCalls++;
+      const userPrompt = payload.messages.at(-1).content;
+      const userReq = JSON.parse(userPrompt);
+      const rounds = userReq.本次必须输出的events轮次;
+      if (apiCalls === 2) {
+        seenManualContextInNextRun = userPrompt.includes('玩家手改后的精简摘要') && userPrompt.includes('手加约定');
+      }
+      return JSON.stringify({
+        events: rounds.map(r => ({ round: r, time: `第${r}天`, place: '旧地点', description: `AI整理的第${r}轮。` })),
+        chapterTitle: '初章',
+        chapterSummary: rounds[0] === 1 ? 'AI写的旧摘要。' : '在用户手改摘要基础上延续第4到6轮。',
+        threads: { upsert: rounds[0] === 1 ? [{ id: 'old-t', kind: '任务', title: '旧任务', content: '待删任务', status: '进行中' }] : [], resolve: [] },
+      });
+    },
+  };
+
+  const engine = new Engine(adapter, cfg);
+  assert.equal(await engine.run(false), true);
+  assert.equal(apiCalls, 1);
+
+  const snap3 = await engine.sync();
+  const oldTaskId = snap3.memory.threads.find(t => t.title === '旧任务')?.id;
+  assert.ok(oldTaskId);
+
+  // Manual edit takes 0 API calls and writes immediately into worldbook
+  const res = await engine.applyManualEdit({
+    openChapter: { fromRound: 1, toRound: 3, title: '手改章节', summary: '玩家手改后的精简摘要。' },
+    removedThreadIds: [oldTaskId],
+    threads: [{ id: 't-m-1', kind: '约定', title: '手加约定', known: '别忘带伞', status: '进行中', state: 'open' }],
+    events: [{ round: 2, time: '雨夜', place: '新地点', description: '玩家手改的第2轮事件。' }],
+  });
+  assert.equal(res.changed, true);
+  assert.equal(apiCalls, 1, 'Manual edit MUST make 0 model requests');
+
+  const bookAfterEdit = books.get(metadata.world_info);
+  const bodyAfterEdit = Object.values(bookAfterEdit.entries).find(e => e.comment.includes('剧情正文'));
+  assert.match(bodyAfterEdit.content, /玩家手改后的精简摘要/);
+  assert.match(bodyAfterEdit.content, /手加约定/);
+  assert.doesNotMatch(bodyAfterEdit.content, /旧任务/);
+
+  // Play Rounds 4-6 and trigger auto-summary: manual edits from Rounds 1-3 MUST persist intact!
+  for (let r = 4; r <= 6; r++) {
+    chat.messages.push(
+      { mes: `玩家${r}`, is_user: true, name: '清砚', is_system: false },
+      { mes: `角色${r}`, is_user: false, name: '许今闻', is_system: false },
+    );
+  }
+  assert.equal(await engine.run(false), true);
+  assert.equal(apiCalls, 2);
+  assert.equal(seenManualContextInNextRun, true, 'Next auto-summary receives the user-edited summary & threads as baseline');
+  const snap6 = await engine.sync();
+  assert.equal(snap6.memory.through, 6);
+  assert.equal(snap6.memory.events.find(e => e.round === 2)?.description, '玩家手改的第2轮事件。');
+  assert.equal(snap6.memory.threads.some(t => t.id === oldTaskId), false);
+  assert.equal(snap6.memory.threads.some(t => t.title === '手加约定'), true);
+});

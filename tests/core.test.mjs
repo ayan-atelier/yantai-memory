@@ -360,3 +360,89 @@ test('smartReconcile protects worldbook memory across typo edits, partial batch 
   assert.equal(C.materialize(restored10).through, 10);
   assert.match(C.materialize(restored10).summary, /第1至10轮完整主线纪要/);
 });
+
+test('applyManualMemoryEdit supports multi-section direct edit, delete, token trimming, persistence and vault restore (0 API calls)', () => {
+  const raw = [{ mes: '开场白', is_user: false, name: '许今闻', is_system: false }];
+  for (let r = 1; r <= 6; r++) {
+    raw.push(msg(`玩家第${r}轮`, true, '清砚'), msg(`角色第${r}轮`, false, '许今闻'));
+  }
+  const rounds6 = C.roundsFrom(raw);
+  const state = C.emptyState('chat-manual-edit');
+  state.enabled = true;
+
+  const delta3 = C.validateDelta({
+    events: [
+      { round: 1, time: '清晨', place: '客栈', description: '第1轮冗余闲聊。', item: null },
+      { round: 2, time: '午后', place: '茶楼', description: '第2轮误记细节。', item: { name: '误记玉佩', reason: 'AI 记错了' }, consequences: ['旧暗线'] },
+      { round: 3, time: '黄昏', place: '渡口', description: '第3轮关键渡江。', item: { name: '青铜钥匙', reason: '主角收在袖中' } },
+    ],
+    chapterTitle: '旧标题',
+    chapterSummary: '一段很长很啰嗦的旧阶段纪要，里面有不少可以手动精简掉的多余字句和一处细节误差。',
+    scene: { time: '黄昏', location: '渡口', present: ['许今闻', '清砚', '路人甲'], secrets: ['旧秘密A', '误记秘密B'] },
+    threads: {
+      upsert: [
+        { id: 't-vow', kind: '约定', title: '误记的誓言', content: 'AI 脑补的约定', status: '进行中' },
+        { id: 't-clue', kind: '线索', title: '渡口密信', content: '尚未拆封', unknown: '寄件人不明', status: '待查' },
+      ],
+      resolve: [],
+    },
+  }, C.emptyMemory(), [1, 2, 3], 'b-1');
+  state.history.push(C.makeBatch(delta3, rounds6, 0));
+
+  const memBefore = C.materialize(state);
+  const vowThread = memBefore.threads.find(t => t.title === '误记的誓言');
+  const clueThread = memBefore.threads.find(t => t.title === '渡口密信');
+  assert.ok(vowThread && clueThread);
+  const beforeTokens = C.estimateTokens(C.renderMemory(memBefore, false, 'off', { prompt: true }));
+
+  // Multi-section direct manual edit in a single atomic batch
+  const edited = C.applyManualMemoryEdit(state, rounds6, {
+    scene: { time: '入夜', location: '渡口客船', present: ['许今闻', '清砚'], secrets: ['旧秘密A'] },
+    chapters: [],
+    openChapter: { fromRound: 1, toRound: 3, title: '渡江', summary: '两人黄昏渡江，主角收起青铜钥匙。' },
+    threads: [
+      { id: clueThread.id, kind: '案件', title: '渡口密信', known: '已确认来自东玄暗桩', unknown: '', status: '已结案', state: 'resolved' },
+      { id: 't-manual-new', kind: '约定', title: '三日后城门汇合', known: '三日后戌时西门见', unknown: '需带青铜钥匙', status: '进行中', state: 'open' },
+    ],
+    removedThreadIds: [vowThread.id],
+    events: [
+      { round: 2, time: '午后', place: '茶楼二楼', description: '第2轮修正后的真实经过。', item: null, consequences: ['新暗线'] },
+    ],
+    removedEventRounds: [1],
+  });
+
+  assert.equal(edited.changed, true);
+  // Persist & reload via validateState to verify 100% disk round-trip fidelity
+  const reloaded = C.validateState(JSON.parse(JSON.stringify(edited.state)));
+  const mem = C.materialize(reloaded);
+
+  assert.equal(mem.through, 3, 'Deleting event row 1 MUST NOT rewind archived round count');
+  assert.deepEqual(mem.scene, { time: '入夜', location: '渡口客船', present: ['许今闻', '清砚'], secrets: ['旧秘密A'] });
+  assert.equal(mem.openChapter.title, '渡江');
+  assert.equal(mem.openChapter.summary, '两人黄昏渡江，主角收起青铜钥匙。');
+  assert.equal(mem.threads.some(t => t.id === vowThread.id), false, 'User-deleted vow thread must be completely removed');
+  assert.equal(mem.threads.find(t => t.id === clueThread.id)?.state, 'resolved');
+  assert.equal(mem.threads.find(t => t.id === clueThread.id)?.kind, '案件', 'User-edited thread kind survives disk restore');
+  assert.equal(mem.threads.find(t => t.id === clueThread.id)?.importance, 'background', 'Resolved thread drops out of prompt injection');
+  assert.equal(mem.threads.some(t => t.title === '三日后城门汇合'), true, 'Manually added thread is preserved');
+  assert.deepEqual(mem.events.map(e => e.round), [2, 3], 'Round 1 redundant event removed while Rounds 2-3 preserved');
+  assert.equal(mem.events.find(e => e.round === 2)?.item, null, 'Clearing misrecorded item removes it from ledger');
+  assert.equal(mem.events.find(e => e.round === 2)?.description, '第2轮修正后的真实经过。');
+
+  const promptAfter = C.renderMemory(mem, false, 'off', { prompt: true });
+  const afterTokens = C.estimateTokens(promptAfter);
+  assert.ok(afterTokens < beforeTokens, `Manual trimming should reduce prompt tokens (${beforeTokens} -> ${afterTokens})`);
+  assert.doesNotMatch(promptAfter, /误记玉佩|误记的誓言|路人甲|误记秘密B|尚未拆封/);
+  assert.match(promptAfter, /三日后城门汇合/);
+  assert.match(promptAfter, /两人黄昏渡江/);
+
+  // Reconcile stays clean on Rounds 1-6 (next auto-summary continues cleanly from Round 4!)
+  assert.equal(C.reconcile(reloaded, rounds6).changed, false);
+
+  // Vault automatically captured pre-edit snapshot and restores cleanly
+  assert.equal(reloaded.vault?.through, 3);
+  const restored = C.restoreFromVault(reloaded, rounds6);
+  const restoredMem = C.materialize(restored);
+  assert.equal(restoredMem.events.length, 3);
+  assert.equal(restoredMem.threads.some(t => t.id === vowThread.id), true);
+});

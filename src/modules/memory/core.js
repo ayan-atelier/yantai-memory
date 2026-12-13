@@ -1,7 +1,7 @@
-/* 砚台 · 叙事记忆核心确定性引擎（v0.4.3 · 隐藏楼层穿透兼容 & 铁打防丢保险箱） */
+/* 砚台 · 叙事记忆核心确定性引擎（v0.4.5 · 手动直编记忆 & 隐藏楼层穿透兼容 & 铁打防丢保险箱） */
 const JDMCore = (() => {
   'use strict';
-  const VERSION = '0.4.3';
+  const VERSION = '0.4.5';
   const DEFAULT_CHAPTER_SPAN = 24;
   const DEFAULT_MAX_AUTO_TRIM = 3;
   const NON_STORY_TYPES = new Set([
@@ -255,6 +255,12 @@ const JDMCore = (() => {
         const index = memory.events.findIndex(row => row.round === correction.round);
         if (index >= 0) memory.events[index] = clone(correction.replacement);
       }
+      if (Array.isArray(batch.delta.removeEventRounds) && batch.delta.removeEventRounds.length) {
+        const removedRounds = new Set(batch.delta.removeEventRounds.map(Number).filter(n => Number.isInteger(n) && n >= 1));
+        if (removedRounds.size) {
+          memory.events = memory.events.filter(row => !removedRounds.has(row.round));
+        }
+      }
       for (const row of batch.delta.threads.upsert) {
         const index = memory.threads.findIndex(t => t.id === row.id);
         if (index >= 0) memory.threads[index] = clone(row);
@@ -275,8 +281,18 @@ const JDMCore = (() => {
           }
         }
       }
+      if (Array.isArray(batch.delta.removeThreadIds) && batch.delta.removeThreadIds.length) {
+        const removedIds = new Set(batch.delta.removeThreadIds.map(id => String(id || '').trim()).filter(Boolean));
+        if (removedIds.size) {
+          memory.threads = memory.threads.filter(t => !removedIds.has(t.id));
+        }
+      }
 
-      if (batch.delta.scene) {
+      if (batch.delta.clearScene === true) {
+        memory.scene = null;
+      } else if (batch.delta.replaceScene === true) {
+        memory.scene = batch.delta.scene ? normalizeScene(batch.delta.scene, null) : null;
+      } else if (batch.delta.scene) {
         memory.scene = normalizeScene(batch.delta.scene, memory.scene);
       } else if (batch.delta.director?.scene) {
         memory.scene = normalizeScene(batch.delta.director.scene, memory.scene);
@@ -313,7 +329,9 @@ const JDMCore = (() => {
             summary: batch.delta.chapterSummary.trim(),
           };
         }
-        memory.summary = composeChronicle(memory.chapters, memory.openChapter) || batch.delta.summary || memory.summary;
+        memory.summary = Array.isArray(batch.delta.replaceChapters)
+          ? composeChronicle(memory.chapters, memory.openChapter)
+          : (composeChronicle(memory.chapters, memory.openChapter) || batch.delta.summary || memory.summary);
       } else {
         memory.through += batch.sources.length;
         memory.chapters = [];
@@ -437,7 +455,9 @@ const JDMCore = (() => {
   }
 
   function normalizeThread(value, prior, id, batchId, index) {
-    const kind = normalizeKind(value.kind, prior?.kind);
+    const kind = (batchId === 'restore' && KINDS.includes(value.kind))
+      ? value.kind
+      : normalizeKind(value.kind, prior?.kind);
     const content = optionalString(value.content ?? value.known ?? value.title ?? prior?.content, 5000);
     if (!content) throw new Error('事项缺少有效内容。');
     const status = optionalString(value.status ?? prior?.status, 2000) || '进行中';
@@ -748,6 +768,12 @@ const JDMCore = (() => {
               .filter(ch => (Number(ch.fromRound) || 1) <= targetCount)
               .map((ch, idx) => ({ ...ch, index: idx + 1, toRound: Math.min(Number(ch.toRound) || targetCount, targetCount) }));
             copy.delta.summary = composeChronicle(copy.delta.replaceChapters, copy.delta.openChapter) || copy.delta.summary;
+          }
+          if (Array.isArray(copy.delta?.corrections)) {
+            copy.delta.corrections = copy.delta.corrections.filter(c => Number(c?.round) <= targetCount);
+          }
+          if (Array.isArray(copy.delta?.removeEventRounds)) {
+            copy.delta.removeEventRounds = copy.delta.removeEventRounds.filter(r => Number(r) <= targetCount);
           }
           nextHistory.push(copy);
         }
@@ -1065,6 +1091,24 @@ const JDMCore = (() => {
       };
     }
 
+    const restoredRemoveEventRounds = batchId === 'restore' && Array.isArray(value.removeEventRounds)
+      ? [...new Set(value.removeEventRounds.map(Number).filter(n => Number.isInteger(n) && n >= 1))]
+      : [];
+    const restoredRemoveThreadIds = batchId === 'restore' && Array.isArray(value.removeThreadIds)
+      ? [...new Set(value.removeThreadIds.map(id => optionalString(id, 200)).filter(Boolean))]
+      : [];
+    const restoredSceneFlags = batchId === 'restore'
+      ? {
+          ...(value.clearScene === true ? { clearScene: true } : {}),
+          ...(value.replaceScene === true ? { replaceScene: true } : {}),
+        }
+      : {};
+    const restoredManualExtras = {
+      ...(restoredRemoveEventRounds.length ? { removeEventRounds: restoredRemoveEventRounds } : {}),
+      ...(restoredRemoveThreadIds.length ? { removeThreadIds: restoredRemoveThreadIds } : {}),
+      ...restoredSceneFlags,
+    };
+
     if (batchId === 'restore' && value.chapterMode) {
       return {
         chapterMode: true,
@@ -1073,19 +1117,21 @@ const JDMCore = (() => {
         ...(typeof value.chapterSummary === 'string' ? { chapterFromRound: value.chapterFromRound, chapterTitle: optionalString(value.chapterTitle, 80), chapterSummary: value.chapterSummary } : {}),
         events,
         corrections: normalizedCorrections,
-        summary: requireString(value.summary || value.chapterSummary, '累计关键经过', 120000),
+        summary: requireString(value.summary ?? value.chapterSummary ?? '', '累计关键经过', 120000, true),
         threads: { upsert: [...upsertMap.values()], resolve: resolveList },
         ...(scene ? { scene } : {}),
+        ...restoredManualExtras,
         suggestions: [],
       };
     }
 
-    const summary = requireString(value.summary || value.chapterSummary, '累计关键经过', 120000);
+    const summary = requireString(value.summary ?? value.chapterSummary ?? '', '累计关键经过', 120000, batchId === 'restore');
     const out = {
       events,
       corrections: normalizedCorrections,
       summary,
       threads: { upsert: [...upsertMap.values()], resolve: resolveList },
+      ...restoredManualExtras,
       suggestions: [],
     };
     if (scene) out.scene = scene;
@@ -1115,6 +1161,235 @@ const JDMCore = (() => {
       skip: true,
       reason,
     };
+  }
+
+  /**
+   * 玩家在记忆面板中直接手动编辑／删改记忆条目（0 次模型请求）：
+   * 以零轮次增量批次（sources: []）原子落盘，自动向内部保险箱留存编辑前快照，
+   * 同步更新世界书注入正文，且后续自动整理将严格以手改结果作为上下文延续，绝不回滚覆盖。
+   */
+  function applyManualMemoryEdit(state, rounds, edits = {}) {
+    if (!state || !isObject(state)) throw new Error('记忆状态无效，未保存修改。');
+    const old = materialize(state);
+    if (!old.through) throw new Error('当前还没有已归档记忆，满轮整理后即可手动编辑。');
+    if (!isObject(edits)) return { state, changed: false, memory: old };
+
+    const batchId = uid();
+    let changed = false;
+
+    // 1. 场景与知情边界
+    let scenePatch = {};
+    if (edits.scene !== undefined) {
+      const nextScene = edits.scene ? normalizeScene(edits.scene, null) : null;
+      if (JSON.stringify(nextScene) !== JSON.stringify(old.scene || null)) {
+        changed = true;
+        if (nextScene) {
+          scenePatch = { replaceScene: true, scene: nextScene };
+        } else {
+          scenePatch = { clearScene: true };
+        }
+      }
+    }
+
+    // 2. 分卷纪要 / 累计总摘要 / 合卷浓缩视图
+    const hasActiveCompact = Boolean(state.compact && state.compact.through === old.through && state.compact.summary);
+    let nextCompact = state.compact ? clone(state.compact) : null;
+    if (hasActiveCompact && typeof edits.compactSummary === 'string') {
+      const cleanedCompact = edits.compactSummary.trim().slice(0, 120000);
+      if (cleanedCompact !== (state.compact.summary || '').trim()) {
+        changed = true;
+        nextCompact = cleanedCompact
+          ? { ...clone(state.compact), summary: cleanedCompact, at: new Date().toISOString() }
+          : null;
+      }
+    }
+
+    const usesChapters = Array.isArray(edits.chapters) || edits.openChapter !== undefined || old.chapters.length > 0 || Boolean(old.openChapter);
+    let summaryPatch;
+    if (usesChapters) {
+      const rawChapters = Array.isArray(edits.chapters) ? edits.chapters : old.chapters;
+      const nextChapters = [];
+      for (const ch of rawChapters || []) {
+        if (!isObject(ch)) continue;
+        const text = optionalString(ch.summary, 30000);
+        if (!text) continue;
+        const fromRound = Math.max(1, Math.min(old.through, Number(ch.fromRound) || 1));
+        const toRound = Math.max(fromRound, Math.min(old.through, Number(ch.toRound) || old.through));
+        nextChapters.push({
+          index: nextChapters.length + 1,
+          fromRound,
+          toRound,
+          title: optionalString(ch.title, 80) || (ch.legacyBase ? '前情卷宗' : `第${nextChapters.length + 1}卷`),
+          summary: text,
+          ...(ch.legacyBase ? { legacyBase: true } : {}),
+        });
+      }
+      const rawOpen = edits.openChapter !== undefined ? edits.openChapter : old.openChapter;
+      let nextOpen = null;
+      if (isObject(rawOpen)) {
+        const openText = optionalString(rawOpen.summary, 30000);
+        if (openText) {
+          const lastSealedEnd = nextChapters.at(-1)?.toRound || 0;
+          const fromRound = Math.max(1, Number(rawOpen.fromRound) || (lastSealedEnd + 1));
+          const toRound = Math.max(fromRound, Number(rawOpen.toRound) || old.through);
+          nextOpen = {
+            fromRound,
+            toRound,
+            title: optionalString(rawOpen.title, 80),
+            summary: openText,
+          };
+        }
+      }
+      const chaptersChanged =
+        JSON.stringify(nextChapters) !== JSON.stringify(old.chapters || []) ||
+        JSON.stringify(nextOpen) !== JSON.stringify(old.openChapter || null);
+      if (chaptersChanged) changed = true;
+      const composed = composeChronicle(nextChapters, nextOpen);
+      summaryPatch = {
+        chapterMode: true,
+        replaceChapters: nextChapters,
+        openChapter: nextOpen,
+        summary: composed,
+      };
+    } else {
+      const nextSummary = typeof edits.summary === 'string' ? edits.summary.trim().slice(0, 120000) : (old.summary || '');
+      if (nextSummary !== (old.summary || '').trim()) changed = true;
+      summaryPatch = {
+        chapterMode: false,
+        summary: nextSummary,
+      };
+    }
+
+    // 3. 开放线程与约定（支持修改、结案/重开、彻底删除与新增）
+    const oldThreadsById = new Map((old.threads || []).map(t => [t.id, t]));
+    const removedThreadSet = new Set(
+      (Array.isArray(edits.removedThreadIds) ? edits.removedThreadIds : [])
+        .map(id => optionalString(id, 200))
+        .filter(id => id && oldThreadsById.has(id)),
+    );
+    const upsertThreads = [];
+    if (Array.isArray(edits.threads)) {
+      for (let i = 0; i < edits.threads.length; i++) {
+        const raw = edits.threads[i];
+        if (!isObject(raw)) continue;
+        const rawId = optionalString(raw.id, 200);
+        if (rawId && removedThreadSet.has(rawId)) continue;
+        const prev = rawId ? oldThreadsById.get(rawId) : null;
+        const title = optionalString(raw.title, 400);
+        const content = optionalString(raw.content || raw.known, 2000) || title;
+        if (!title && !content) continue;
+        const kind = KINDS.includes(raw.kind) ? raw.kind : (prev?.kind || '未完成事项');
+        const nextStateVal = normalizeThreadState(raw.state || prev?.state || 'open', raw.status || '');
+        const closed = ['resolved', 'dropped', 'superseded'].includes(nextStateVal);
+        const status = optionalString(raw.status, 1000) || (closed ? '已手动结案' : '进行中');
+        const nextImportance = closed
+          ? 'background'
+          : (prev && ['resolved', 'dropped', 'superseded'].includes(normalizeThreadState(prev.state, prev.status)))
+            ? 'active'
+            : normalizeImportance(raw.importance || prev?.importance, 'active');
+        const nextDue = raw.due !== undefined
+          ? (optionalString(raw.due, 1200) || '未说明')
+          : (prev?.due || '未说明');
+        const nextPeople = raw.people !== undefined
+          ? (optionalString(raw.people, 1500) || '未指明')
+          : (prev?.people || '未指明');
+        const nextKnown = raw.known !== undefined ? optionalString(raw.known, 1800) : (prev?.known || content);
+        const nextUnknown = raw.unknown !== undefined ? optionalString(raw.unknown, 1800) : (prev?.unknown || '');
+        const normalized = {
+          id: prev?.id || rawId || `t-${batchId}-m${i + 1}`,
+          kind,
+          at: optionalString(prev?.at || raw.at, 300) || `第 ${old.through} 轮`,
+          people: nextPeople,
+          content,
+          due: nextDue,
+          status,
+          state: nextStateVal,
+          importance: nextImportance,
+          title: optionalString(title, 300) || content.slice(0, 60),
+          known: nextKnown,
+          unknown: nextUnknown,
+          nextEvidence: raw.nextEvidence !== undefined ? optionalString(raw.nextEvidence, 1200) : (prev?.nextEvidence || ''),
+          lastTouchedRound: Number.isInteger(prev?.lastTouchedRound) ? prev.lastTouchedRound : old.through,
+          relatedEventIds: stringList(raw.relatedEventIds ?? prev?.relatedEventIds, 12, 160),
+        };
+        if (!prev || JSON.stringify(normalized) !== JSON.stringify(prev)) {
+          upsertThreads.push(normalized);
+          changed = true;
+        }
+      }
+    }
+    const removeThreadIds = [...removedThreadSet];
+    if (removeThreadIds.length) changed = true;
+
+    // 4. 逐轮事件修改与删减冗余轮次（不改动 memory.through，绝不触发重整理）
+    const oldEventsByRound = new Map((old.events || []).map(e => [e.round, e]));
+    const removedRoundSet = new Set(
+      (Array.isArray(edits.removedEventRounds) ? edits.removedEventRounds : [])
+        .map(Number)
+        .filter(n => Number.isInteger(n) && n >= 1 && oldEventsByRound.has(n)),
+    );
+    const corrections = [];
+    if (Array.isArray(edits.events)) {
+      for (const rawEv of edits.events) {
+        if (!isObject(rawEv)) continue;
+        const round = Number(rawEv.round);
+        if (!Number.isInteger(round) || !oldEventsByRound.has(round) || removedRoundSet.has(round)) continue;
+        const prev = oldEventsByRound.get(round);
+        const merged = {
+          ...clone(prev),
+          time: optionalString(rawEv.time, 300) || '未明',
+          place: optionalString(rawEv.place, 500) || '未明',
+          description: optionalString(rawEv.description, 4000) || prev.description,
+          item: rawEv.item !== undefined ? normalizeItem(rawEv.item) : prev.item,
+          consequences: rawEv.consequences !== undefined ? stringList(rawEv.consequences, 8, 800) : (prev.consequences || []),
+        };
+        const normalizedEv = normalizeEvent(merged, round);
+        if (JSON.stringify(normalizedEv) !== JSON.stringify(prev)) {
+          corrections.push({ round, reason: '手动编辑', replacement: normalizedEv });
+          changed = true;
+        }
+      }
+    }
+    const removeEventRounds = [...removedRoundSet].sort((a, b) => a - b);
+    if (removeEventRounds.length) changed = true;
+
+    if (!changed) {
+      return { state, changed: false, memory: old };
+    }
+
+    const delta = {
+      ...summaryPatch,
+      events: [],
+      corrections,
+      ...(removeEventRounds.length ? { removeEventRounds } : {}),
+      threads: { upsert: upsertThreads, resolve: [] },
+      ...(removeThreadIds.length ? { removeThreadIds } : {}),
+      ...scenePatch,
+      suggestions: [],
+    };
+
+    const prefix = Array.isArray(rounds) && rounds.length >= old.through
+      ? hash(JSON.stringify(rounds.slice(0, old.through).map(r => r.signature)))
+      : (state.history.at(-1)?.prefix || hash('[]'));
+
+    const batch = {
+      id: batchId,
+      at: new Date().toISOString(),
+      sources: [],
+      prefix,
+      note: '手动编辑记忆',
+      delta,
+    };
+
+    const vault = captureVault(state.vault, state, `手动编辑前备份（共 ${old.through} 轮）`);
+    const nextState = {
+      ...clone(state),
+      history: [...clone(state.history), batch],
+      compact: nextCompact,
+      vault,
+      lastError: '',
+    };
+    return { state: nextState, changed: true, memory: materialize(nextState) };
   }
 
   function normalizeCompactRecord(rawCompact) {
@@ -1648,6 +1923,7 @@ const JDMCore = (() => {
     validateState,
     makeBatch,
     makeSkipBatch,
+    applyManualMemoryEdit,
     renderMemory,
     requestMessages,
     estimateTokens,
