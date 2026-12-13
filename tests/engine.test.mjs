@@ -371,3 +371,73 @@ test('engine.applyManualEdit syncs edited memory directly to worldbook with 0 AP
   assert.equal(snap6.memory.threads.some(t => t.id === oldTaskId), false);
   assert.equal(snap6.memory.threads.some(t => t.title === '手加约定'), true);
 });
+
+test('applyHistoryWindow prevents ST setOpenAIMessages sparse-array holes when a non-story/narrator floor precedes omitted rounds', () => {
+  // Simulate a chat whose Floor 0 has extra.type='narrator' (not ignored by candidates)
+  // followed by Rounds 1-6 (Rounds 1-3 archived, keepRounds=3 -> Rounds 1-3 should be omitted).
+  const rawMessages = [
+    { mes: '<style>status-bar</style>旁白开场', is_user: false, name: 'Narrator', is_system: false, extra: { type: 'narrator' } },
+  ];
+  for (let r = 1; r <= 6; r++) {
+    rawMessages.push(
+      { mes: `玩家第${r}轮`, is_user: true, name: '清砚', is_system: false, extra: {} },
+      { mes: `角色第${r}轮`, is_user: false, name: '许今闻', is_system: false, extra: {} },
+    );
+  }
+  const rounds = C.roundsFrom(rawMessages, true);
+  const state = { ...C.emptyState('chat-sparse-guard'), enabled: true, revision: 'rev-1' };
+  const delta = C.validateDelta({
+    events: [1, 2, 3].map(r => ({ round: r, description: `第${r}轮剧情。` })),
+    chapterTitle: '首章',
+    chapterSummary: '前三轮摘要。',
+    threads: { upsert: [], resolve: [] },
+  }, C.emptyMemory(), [1, 2, 3], 'b-1');
+  state.history.push(C.makeBatch(delta, rounds, 0));
+
+  const prepared = rawMessages.map((m, index) => ({
+    index,
+    is_user: m.is_user,
+    is_system: false,
+    name: m.name,
+    mes: m.mes,
+    extra: { ...m.extra },
+  }));
+
+  const plan = prepareHistoryWindow({
+    prepared,
+    messages: rawMessages,
+    state,
+    owner: state.owner,
+    keepRounds: 3,
+    type: 'normal',
+  });
+  assert.ok(plan);
+
+  const removed = applyHistoryWindow(
+    plan,
+    [{ disable: false, content: `${plan.begin}\n记忆正文\n${plan.end}` }],
+    state.owner,
+    state.revision,
+  );
+  assert.equal(removed, 6, 'Rounds 1-3 (6 messages) should be omitted cleanly');
+
+  // Replicate SillyTavern public/scripts/openai.js setOpenAIMessages(coreChat) verbatim!
+  const setOpenAIMessages = chat => {
+    let j = 0;
+    const out = [];
+    for (let i = chat.length - 1; i >= 0; i--) {
+      if (chat[j].extra?.[HISTORY_IGNORE]) {
+        j++;
+        continue;
+      }
+      out[i] = { role: chat[j].is_user ? 'user' : 'assistant', content: chat[j].mes };
+      j++;
+    }
+    return out;
+  };
+  const oaiMessages = setOpenAIMessages(plan.prepared);
+  // Must have ZERO sparse holes — calling findLastIndex(x => x.role === 'user') as ST openai.js:945 does must NOT throw!
+  assert.equal(oaiMessages.some(x => x === undefined), false, 'oaiMessages MUST be 100% dense with zero undefined sparse holes');
+  assert.doesNotThrow(() => oaiMessages.findLastIndex(x => x.role === 'user'));
+  assert.equal(oaiMessages.length, 7, 'Floor 0 narrator + Rounds 4-6 (6 messages) = 7 dense messages');
+});

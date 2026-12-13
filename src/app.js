@@ -6,7 +6,7 @@ import { createMemory } from './modules/memory.js';
 
 export async function createMemoryApp() {
   const host = createHost(), store = createStore(host);
-  const panel = createPanel('yt-memory-dialog', '叙事记忆', { version: '0.4.5' });
+  const panel = createPanel('yt-memory-dialog', '叙事记忆', { version: '0.4.6' });
   const controlKey = Symbol.for('yantai.control.registry.v1');
   let memory = null, alive = true, ownerWork = Promise.resolve(), reconciling = 0;
 

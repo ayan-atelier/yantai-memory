@@ -42,12 +42,47 @@ export function applyHistoryWindow(plan, entries, owner, revision) {
   const present = entries.some(e => !e.disable && typeof e.content === 'string' &&
     e.content.includes(plan.begin) && e.content.includes(plan.end));
   if (!present) return 0;
+
+  const targetIndices = [];
   for (let i = 0; i < plan.prepared.length; i++) {
     const item = plan.prepared[i];
     if (!plan.candidates.has(item) || item.extra?.[HISTORY_IGNORE]) continue;
-    // Neither the original message nor its shared `extra` object is mutated.
-    plan.prepared[i] = { ...item, extra: { ...item.extra, [HISTORY_IGNORE]: true } };
-    plan.removed++;
+    targetIndices.push(i);
+  }
+  if (!targetIndices.length) {
+    plan.applied = true;
+    return 0;
+  }
+
+  // SillyTavern's `setOpenAIMessages(coreChat)` assigns `messages[chat.length - 1 - j]`
+  // and skips `chat[j]` when `extra[IGNORE_SYMBOL]` is set. If ANY un-ignored item precedes
+  // an ignored item (e.g. a floor-0 narrator/style card or non-story notice), `messages`
+  // becomes a sparse array with `undefined` holes, causing `messages.findLastIndex(x => x.role === 'user')`
+  // to throw TypeError ("An unknown error occurred while counting tokens") and abort generation.
+  // Only use `HISTORY_IGNORE` when all ignored items form a strict contiguous prefix from index 0;
+  // otherwise splice covered entries cleanly (regex depth & WI scan have already completed!).
+  const targetSet = new Set(targetIndices);
+  const lastIgnoredIdx = targetIndices[targetIndices.length - 1];
+  let isStrictPrefix = true;
+  for (let i = 0; i <= lastIgnoredIdx; i++) {
+    if (!targetSet.has(i) && !plan.prepared[i]?.extra?.[HISTORY_IGNORE]) {
+      isStrictPrefix = false;
+      break;
+    }
+  }
+
+  if (isStrictPrefix) {
+    for (const i of targetIndices) {
+      const item = plan.prepared[i];
+      // Neither the original message nor its shared `extra` object is mutated.
+      plan.prepared[i] = { ...item, extra: { ...item.extra, [HISTORY_IGNORE]: true } };
+      plan.removed++;
+    }
+  } else {
+    for (let k = targetIndices.length - 1; k >= 0; k--) {
+      plan.prepared.splice(targetIndices[k], 1);
+      plan.removed++;
+    }
   }
   plan.applied = true;
   return plan.removed;
