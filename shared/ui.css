@@ -64,6 +64,10 @@
 .yt-plugin-dialog p { line-height: 1.6; margin: 6px 0; }
 .yt-plugin-dialog .yt-button,
 .yt-plugin-settings .yt-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   font: inherit;
   font-size: 13px;
   color: inherit;

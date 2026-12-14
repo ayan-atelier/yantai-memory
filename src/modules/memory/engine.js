@@ -6,10 +6,11 @@ const JDMEngine = (() => {
   const C = JDMCore;
 
   class Engine {
-    constructor(adapter, configuration, report = () => {}) {
+    constructor(adapter, configuration, report = () => {}, hooks = {}) {
       this.a = adapter;
       this.configuration = configuration;
       this.report = report;
+      this.hooks = hooks || {};
       this.running = null;
       this.controller = null;
       this.cancelReason = '';
@@ -116,19 +117,68 @@ const JDMEngine = (() => {
       });
     }
 
-    async applyManualEdit(edits) {
+    async applyManualEdit(edits, options = {}) {
       if (this.running) throw new Error('记忆正在整理中，请等当前整理完成后再保存手动修改。');
       return this.serial(async () => {
         const context = this.a.context();
         if (!context) throw new Error('请先打开一个角色聊天。');
         const loaded = await this.a.load(context);
         const rounds = C.roundsFrom(context.messages, this.configuration().stripCardMemory !== false);
-        const res = C.applyManualMemoryEdit(loaded.state, rounds, edits);
+        const res = C.applyManualMemoryEdit(loaded.state, rounds, edits, options);
         if (!res.changed) {
           return { changed: false, state: loaded.state, memory: res.memory };
         }
         const saved = await this.a.save(context, res.state, loaded, () => this.current(context.key));
         return { changed: true, state: saved, memory: C.materialize(saved) };
+      });
+    }
+
+    async setPinnedFacts(rawFacts) {
+      return this.serial(async () => {
+        const context = this.a.context();
+        if (!context) throw new Error('请先打开一个角色聊天。');
+        const loaded = await this.a.load(context);
+        const res = C.updatePinnedFacts(loaded.state, rawFacts);
+        if (!res.changed) {
+          return { changed: false, state: loaded.state, memory: res.memory };
+        }
+        const saved = await this.a.save(context, res.state, loaded, () => this.current(context.key));
+        return { changed: true, state: saved, memory: C.materialize(saved) };
+      });
+    }
+
+    async rollbackLatestBatch() {
+      this.cancel('正在回退最近一批记忆。', false);
+      return this.serial(async () => {
+        const context = this.a.context();
+        if (!context) throw new Error('请先打开一个角色聊天。');
+        const loaded = await this.a.load(context);
+        const res = C.rollbackLatestBatch(loaded.state);
+        const saved = await this.a.save(context, res.state, loaded, () => this.current(context.key));
+        this.retryAfterFailure.delete(context.key);
+        this.report(`已回退至第 ${res.newThrough} 轮（原 ${res.oldThrough} 轮完整记录已自动存入保险箱）。`, 'info');
+        return { ...res, state: saved, memory: C.materialize(saved) };
+      });
+    }
+
+    async rerunLatestBatch() {
+      await this.rollbackLatestBatch();
+      return this.run(true);
+    }
+
+    async applyRevisionProposal(proposal, selectedIds = null) {
+      if (this.running) throw new Error('记忆正在整理中，请等当前整理完成后再应用修订。');
+      return this.serial(async () => {
+        const context = this.a.context();
+        if (!context) throw new Error('请先打开一个角色聊天。');
+        const loaded = await this.a.load(context);
+        const rounds = C.roundsFrom(context.messages, this.configuration().stripCardMemory !== false);
+        const res = C.applyRevisionProposal(loaded.state, rounds, proposal, selectedIds);
+        if (!res.changed) {
+          return { changed: false, appliedCount: 0, state: loaded.state, memory: res.memory };
+        }
+        const saved = await this.a.save(context, res.state, loaded, () => this.current(context.key));
+        return { changed: true, appliedCount: res.appliedCount, state: saved, memory: C.materialize(saved) };
       });
     }
 
@@ -268,6 +318,7 @@ const JDMEngine = (() => {
           `已整理至第 ${newThrough} 轮${sealedNotice}。${pending.length > batch.length ? `尚有 ${pending.length - batch.length} 轮积压待补。` : '后续对话将自动携带最新记忆。'}`,
           'success',
         );
+        this.hooks.onRunSuccess?.({ chatKey: context.key, manual, through: newThrough });
         return true;
       } catch (error) {
         const message = this.cancelReason || (error instanceof Error ? error.message : String(error));
@@ -290,6 +341,9 @@ const JDMEngine = (() => {
           } catch { /* Never mask original error */ }
         }
         this.report(cancelled ? message : `${message}（下一轮完成后会自动重试，也可点“立即整理”）`, cancelled ? 'info' : 'error');
+        if (!manual && !cancelled && snapshot) {
+          this.hooks.onAutoError?.({ chatKey: snapshot.context.key, message });
+        }
         return false;
       }
     }

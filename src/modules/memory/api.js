@@ -42,9 +42,35 @@ export function extractText(data, context) {
   throw new Error('记忆 API 没有返回可读取的正文，旧记录保留。');
 }
 
+export function diagnoseApiError(rawMessage, config = {}, hasKey = true) {
+  const msg = String(rawMessage || '');
+  if (config.apiMode === 'custom' && !hasKey && /unauthorized|401|未保存|密钥/i.test(msg)) {
+    return '尚未填写 API 密钥：请先在上方填入服务商密钥后再测试或保存。';
+  }
+  if (/401|unauthorized|invalid[_\s-]?api[_\s-]?key|authentication|鉴权|invalid key/i.test(msg)) {
+    return '鉴权未通过：请检查 API 密钥是否正确、有无多余空格，或确认密钥未过期。';
+  }
+  if (/403|forbidden|permission/i.test(msg)) {
+    return '权限被拒绝（403）：请检查该密钥是否开通了对应模型权限或是否存在地区限制。';
+  }
+  if (/404|not found|model.*not.*exist|does not exist|无此模型/i.test(msg)) {
+    return '地址或模型未找到（404）：请确认 API 地址末尾包含 /v1（如阿里云百炼需以 /compatible-mode/v1 结尾），并核对模型名称拼写。';
+  }
+  if (/429|rate[_\s-]?limit|quota|insufficient|balance|余额|额度/i.test(msg)) {
+    return '额度不足或频率受限（429）：请检查服务商余额，或换用更轻量的模型。';
+  }
+  if (/超时|timeout|failed to fetch|network|econnrefused|enotfound|socket/i.test(msg)) {
+    return '网络无法连通或响应超时：请检查本地代理、反代地址是否正在运行。';
+  }
+  if (/最大输出长度|max_tokens|length/i.test(msg)) {
+    return '模型思考或输出超过上限：建议换用非推理轻量模型，或在高级参数中调大最大输出 Token。';
+  }
+  return '请检查 API 地址、密钥、模型名称与服务商余额；确认无误后点击「保存配置」。';
+}
+
 export function createApi(host) {
-  return {
-    async payload(config, messages) {
+  const api = {
+    async payload(config, messages, options = {}) {
       if (config.apiMode === 'st_mate_aux') {
         const stMate = getStMateHandle();
         if (stMate) {
@@ -55,25 +81,26 @@ export function createApi(host) {
             maxTokens: Math.max(512, Math.min(32768, Number(config.maxTokens) || 8192)),
           };
         }
-        // Graceful fallback if ST-Mate is not installed or disabled
+        // Graceful fallback if SillyTavern 伴侣 is not installed or disabled
         return MainAPI.build(host.context(), config, messages, globalThis.SillyTavern?.libs?.yaml?.parse);
       }
       if (config.apiMode === 'main') {
         return MainAPI.build(host.context(), config, messages, globalThis.SillyTavern?.libs?.yaml?.parse);
       }
-      return C.apiPayload(config, messages, readLocalKey());
+      const key = options.apiKeyOverride !== undefined ? String(options.apiKeyOverride || '').trim() : readLocalKey();
+      return C.apiPayload(config, messages, key);
     },
 
-    async request(payload, signal, timeoutSeconds) {
+    async request(payload, signal, timeoutSeconds, options = {}) {
       if (payload?.__stMateAux) {
         const stMate = getStMateHandle();
-        if (!stMate) throw new Error('未检测到运行中的 ST伴侣副通道，请切换连接模式或启用 ST伴侣。');
+        if (!stMate) throw new Error('未检测到运行中的 SillyTavern 伴侣副通道，请切换连接模式或启用 SillyTavern 伴侣。');
         const res = await stMate.requestAuxCompletion({
           messages: payload.messages,
           temperature: payload.temperature,
           maxTokens: payload.maxTokens,
           signal,
-          timeoutMs: Math.max(30, Number(timeoutSeconds) || 180) * 1000,
+          timeoutMs: Math.max(15, Number(timeoutSeconds) || 180) * 1000,
         });
         if (!res?.ok) {
           if (res?.aborted && signal?.aborted) {
@@ -96,7 +123,7 @@ export function createApi(host) {
         if (controller.signal.aborted) {
           throw new Error(signal.aborted ? '已停止整理；已经发出的请求仍可能由服务商计费。' : '记忆请求超时，旧记录保留。');
         }
-        const key = readLocalKey();
+        const key = options.apiKeyOverride !== undefined ? String(options.apiKeyOverride || '').trim() : readLocalKey();
         let message = key ? String(error.message || error).split(key).join('[密钥已隐藏]') : String(error.message || error);
         if (payload?.chat_completion_source === 'custom' && !key && /unauthorized|401/i.test(message)) {
           message += '（检测到当前未保存自定义 API 密钥，请在「整理配置」填入密钥后点击“保存配置”）';
@@ -105,6 +132,59 @@ export function createApi(host) {
       } finally {
         clearTimeout(timer);
         signal.removeEventListener('abort', abort);
+      }
+    },
+
+    async testConnection(config, apiKeyOverride = undefined) {
+      const startedAt = Date.now();
+      const effectiveKey = config.apiMode === 'custom'
+        ? (apiKeyOverride !== undefined ? String(apiKeyOverride || '').trim() : readLocalKey())
+        : '';
+      let channelLabel = '独立自定义 API';
+      let model = String(config.model || '').trim();
+      try {
+        if (config.apiMode === 'st_mate_aux') {
+          const stMate = getStMateHandle();
+          if (stMate) {
+            const aux = stMate.inspectAuxChannel?.() || null;
+            channelLabel = 'SillyTavern 伴侣副通道';
+            model = aux?.detailLabel || aux?.badgeLabel || '伴侣副通道模型';
+          } else {
+            const conn = MainAPI.connection(host.context(), config.mainModelOverride);
+            channelLabel = '跟随主 API（未检测到 SillyTavern 伴侣）';
+            model = conn.model || conn.hostModel || conn.source;
+          }
+        } else if (config.apiMode === 'main') {
+          const conn = MainAPI.connection(host.context(), config.mainModelOverride);
+          channelLabel = `跟随主 API（${conn.source}）`;
+          model = conn.model || conn.hostModel || '当前主模型';
+        }
+
+        const testCfg = { ...config, maxTokens: Math.min(Math.max(512, Number(config.maxTokens) || 512), 1024) };
+        const testMessages = [{ role: 'user', content: '请只回复 OK' }];
+        const payload = await api.payload(testCfg, testMessages, { apiKeyOverride });
+        const timeoutSec = Math.min(45, Math.max(15, Number(config.timeoutSeconds) || 45));
+        const reply = await api.request(payload, new AbortController().signal, timeoutSec, { apiKeyOverride });
+        const latencyMs = Date.now() - startedAt;
+        return {
+          ok: true,
+          latencyMs,
+          channelLabel,
+          model,
+          replyPreview: String(reply || '').replace(/\s+/g, ' ').trim().slice(0, 60),
+        };
+      } catch (error) {
+        const latencyMs = Date.now() - startedAt;
+        let errorMessage = error instanceof Error ? error.message : String(error);
+        if (effectiveKey) errorMessage = errorMessage.split(effectiveKey).join('[密钥已隐藏]');
+        return {
+          ok: false,
+          latencyMs,
+          channelLabel,
+          model,
+          errorMessage,
+          hint: diagnoseApiError(errorMessage, config, Boolean(effectiveKey)),
+        };
       }
     },
 
@@ -133,6 +213,7 @@ export function createApi(host) {
       return models;
     },
   };
+  return api;
 }
 
 export { MainAPI };

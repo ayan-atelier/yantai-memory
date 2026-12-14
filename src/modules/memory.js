@@ -35,6 +35,42 @@ export const MEMORY_DEFAULTS = Object.freeze({
   directorRules: '',
 });
 
+export const CADENCE_PRESETS = Object.freeze([
+  {
+    id: 'light',
+    label: '省流轻量',
+    tagline: '每 5 轮整理 · 留 3 轮原文',
+    desc: '更省上下文与调用次数，适合轻松长聊',
+    values: { frequency: 5, batchSize: 10, chapterSpan: 24, historyRounds: 3, depth: 8 },
+  },
+  {
+    id: 'balanced',
+    label: '标准均衡',
+    tagline: '每 3 轮整理 · 留 5 轮原文',
+    desc: '文风连贯与上下文成本平衡（默认推荐）',
+    values: { frequency: 3, batchSize: 10, chapterSpan: 24, historyRounds: 5, depth: 12 },
+  },
+  {
+    id: 'rich',
+    label: '细腻长线',
+    tagline: '每 2 轮整理 · 留 8 轮原文',
+    desc: '保留更长近文与更细脉络，适合长篇精玩',
+    values: { frequency: 2, batchSize: 10, chapterSpan: 24, historyRounds: 8, depth: 18 },
+  },
+]);
+
+export function detectCadencePreset(cfg = {}) {
+  const freq = Number(cfg.frequency);
+  const hist = Number(cfg.historyRounds);
+  const span = Number(cfg.chapterSpan);
+  for (const preset of CADENCE_PRESETS) {
+    if (freq === preset.values.frequency && hist === preset.values.historyRounds && span === preset.values.chapterSpan) {
+      return preset.id;
+    }
+  }
+  return 'custom';
+}
+
 const NUMERIC_FIELDS = {
   frequency: ['每几轮整理一次', 1, 100],
   batchSize: ['单次最多补记几轮', 1, 100],
@@ -50,6 +86,31 @@ const NUMERIC_FIELDS = {
   assistantTargetTokens: ['压缩目标（估算 Token）', 1000, 100000],
 };
 
+const SVG_ICONS = Object.freeze({
+  compass: '<circle cx="12" cy="12" r="9"/><polygon points="15.5 8.5 13.5 13.5 8.5 15.5 10.5 10.5 15.5 8.5"/>',
+  book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>',
+  sparkle: '<path d="M12 3l1.7 4.8L18.5 9.5l-4.8 1.7L12 16l-1.7-4.8L5.5 9.5l4.8-1.7L12 3z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/>',
+  sliders: '<line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="10" cy="18" r="2"/>',
+  pin: '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z"/>',
+  plus: '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
+  check: '<polyline points="20 6 9 17 4 12"/>',
+  x: '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
+  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+  trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/>',
+  play: '<polygon points="6 4 20 12 6 20 6 4"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  rotateCcw: '<polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>',
+  plug: '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/>',
+  mapPin: '<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="3"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a3 3 0 0 1 0 5.75"/>',
+  eyeOff: '<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/>',
+  bookmark: '<path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>',
+  flag: '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/>',
+  shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+  arrowRight: '<line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/>',
+});
+
 function node(tag, text, className) {
   const el = document.createElement(tag);
   if (text !== undefined) el.textContent = text;
@@ -57,17 +118,42 @@ function node(tag, text, className) {
   return el;
 }
 
-function button(text, action, primary = false) {
-  const el = node('button', text, `yt-button${primary ? ' yt-button-primary' : ''}`);
+function svgIcon(name, size = 14) {
+  const wrap = document.createElement('span');
+  wrap.className = 'yt-ico';
+  wrap.setAttribute('aria-hidden', 'true');
+  const paths = SVG_ICONS[name] || '';
+  wrap.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
+  return wrap;
+}
+
+function button(text, action, primary = false, iconName = '') {
+  const el = node('button', undefined, `yt-button${primary ? ' yt-button-primary' : ''}`);
   el.type = 'button';
+  if (iconName) el.append(svgIcon(iconName, 14));
+  if (text) el.append(node('span', text));
   el.addEventListener('click', action);
   return el;
 }
 
-function section(title, detail) {
+function miniButton(text, iconName, action, { title = '', danger = false, primary = false } = {}) {
+  const cls = `yt-button yt-btn-mini${primary ? ' yt-button-primary' : ''}${danger ? ' yt-btn-danger' : ''}`;
+  const el = node('button', undefined, cls);
+  el.type = 'button';
+  if (title) el.title = title;
+  if (iconName) el.append(svgIcon(iconName, 13));
+  if (text) el.append(node('span', text));
+  el.addEventListener('click', action);
+  return el;
+}
+
+function section(title, detail, iconName = '') {
   const box = node('section', undefined, 'yt-section');
   const head = node('div', undefined, 'yt-section-head');
-  head.append(node('h3', title, 'yt-section-title'));
+  const titleEl = node('h3', undefined, 'yt-section-title');
+  if (iconName) titleEl.append(svgIcon(iconName, 14));
+  titleEl.append(node('span', title));
+  head.append(titleEl);
   if (detail) head.append(node('span', detail, 'yt-section-hint'));
   box.append(head);
   return box;
@@ -91,26 +177,6 @@ function toggle(label, checked, handler) {
   input.addEventListener('change', handler);
   wrap.append(input, node('span', label));
   return { wrap, input };
-}
-
-function readableTable(headers, rows) {
-  const table = node('table', undefined, 'yt-memory-table');
-  const thead = node('thead'), tr = node('tr');
-  headers.forEach(h => { const th = node('th', h); th.scope = 'col'; tr.append(th); });
-  thead.append(tr);
-  table.append(thead);
-  const body = node('tbody');
-  rows.forEach(values => {
-    const row = node('tr');
-    values.forEach((value, index) => {
-      const td = node('td', String(value ?? '—'));
-      td.dataset.label = headers[index];
-      row.append(td);
-    });
-    body.append(row);
-  });
-  table.append(body);
-  return table;
 }
 
 export function validateConfig(candidate) {
@@ -188,15 +254,19 @@ export async function createMemory({ host, store, ui }) {
 
   let alive = true, generation = null, target = null, pane = 'chat', renderVersion = 0, memoryDirty = false;
   let assistantRunning = false, assistantAnswer = '';
+  let revisionRunning = false, revisionInstructionDraft = '', revisionProposal = null;
   let migrationRunning = false;
   let pullingModels = false, pulledCustomModels = [];
+  let testingConnection = false, connectionTestResult = null;
   let needsSyncAfterPause = false;
   let statusText = '新聊天自动启用记忆，默认每 3 轮归档一次。', statusKind = 'info', injectionText = '等待下一次生成校验注入状态';
   let allRows = false, draftSettings = null, draftPreset = null, draftApiKey = null;
   let recordEditDraft = null;
+  let inlineEditTarget = null;
+  let pinnedInputDraft = '', editingPinId = '', editingPinDraft = '';
   let historyPlan = null;
   let renameOpenKey = '', renameDraft = '';
-  const noteDrafts = new Map(), cleanups = [];
+  const noteDrafts = new Map(), autoErrorNotified = new Map(), cleanups = [];
 
   const copyCapturedMessage = m => {
     const item = { name: m.name, mes: m.mes, is_user: m.is_user, is_system: m.is_system };
@@ -241,7 +311,19 @@ export async function createMemory({ host, store, ui }) {
   const storage = createStorage(host, config, { context: capture, alive: () => alive, isDirty: () => memoryDirty });
   const api = createApi(host);
   const adapter = { ...storage, ...api, context: capture, key: () => capture()?.key, isGenerating: () => !!generation };
-  const engine = new Engine(adapter, config, report);
+  const engine = new Engine(adapter, config, report, {
+    onAutoError({ chatKey, message }) {
+      const dialogOpen = Boolean(globalThis.document?.getElementById('yt-memory-dialog')?.open);
+      if (dialogOpen) return;
+      const brief = String(message || '整理未完成').replace(/\s+/g, ' ').trim();
+      if (autoErrorNotified.get(chatKey) === brief) return;
+      autoErrorNotified.set(chatKey, brief);
+      host.toast(`叙事记忆自动整理未完成：${brief.slice(0, 72)}（点开记忆面板可一键测活排查）`, 'warning');
+    },
+    onRunSuccess({ chatKey }) {
+      if (chatKey) autoErrorNotified.delete(chatKey);
+    },
+  });
   const gate = createSyncGate({
     engine,
     isGenerating: () => !!generation,
@@ -268,7 +350,7 @@ export async function createMemory({ host, store, ui }) {
     finally { if (source?.isConnected) source.disabled = false; }
   };
 
-  // IME & input focus guard: never nuke active inputs during background events
+  // IME & input focus guard: never nuke active inputs or active drafts during background events
   function hasFocusedInputInPanel() {
     const activeEl = globalThis.document?.activeElement;
     if (!activeEl || !target?.isConnected || !target.contains(activeEl)) return false;
@@ -277,7 +359,7 @@ export async function createMemory({ host, store, ui }) {
 
   const refresh = async ({ force = false } = {}) => {
     if (!alive || !target?.isConnected) return;
-    if (!force && (hasFocusedInputInPanel() || recordEditDraft)) return;
+    if (!force && (hasFocusedInputInPanel() || recordEditDraft || inlineEditTarget || revisionProposal || editingPinId)) return;
     await render(target);
   };
 
@@ -330,21 +412,39 @@ export async function createMemory({ host, store, ui }) {
     }));
   }
 
+  function hasRestorableVault(state, memory) {
+    if (!state?.vault || !Array.isArray(state.vault.history) || !state.vault.history.length) return false;
+    if (Number(state.vault.through) > memory.through) return true;
+    return state.vault.history.length !== (state.history?.length || 0);
+  }
+
+  async function savePinnedList(view, nextFacts, toastMsg) {
+    if (engine.running || generation) throw new Error('主回复或记忆整理进行中，请稍候再保存铁律。');
+    const current = await storage.load(view.chat);
+    if (!await consentFor(view.chat, current)) return false;
+    const res = await engine.setPinnedFacts(nextFacts);
+    if (res.changed && toastMsg) {
+      report(toastMsg, 'success');
+      host.toast(toastMsg, 'success');
+    }
+    return res.changed;
+  }
+
   async function refreshWorldbookFormatOnly() {
     const fresh = await getView();
     if (!fresh?.state.enabled) throw new Error('请先开启当前聊天的记忆。');
-    if (!fresh.memory.through) throw new Error('当前还没有已整理的记忆。');
+    if (!fresh.memory.through && !fresh.memory.pinnedFacts?.length) throw new Error('当前还没有已整理的记忆。');
     await engine.serial(async () => {
       const current = await storage.load(fresh.chat);
       await storage.save(fresh.chat, current.state, current, () => capture()?.key === fresh.chat.key);
     });
     const afterView = await getView();
     const tokens = afterView ? memoryEstimate(afterView) : 0;
-    report(`已刷新为分卷无导演精简排版（0 次请求），当前注入约 ${tokens.toLocaleString()} Token。`, 'success');
+    report(`已刷新世界书注入排版（0 次请求），当前注入约 ${tokens.toLocaleString()} Token。`, 'success');
   }
 
   async function runOneClickArchiveSlimming() {
-    if (migrationRunning || assistantRunning) throw new Error('记忆助手正在处理另一项请求，请稍候。');
+    if (migrationRunning || assistantRunning || revisionRunning) throw new Error('记忆助手正在处理另一项请求，请稍候。');
     if (engine.running || generation) throw new Error('主回复或记忆整理进行中，请等完成后再执行精修。');
     const fresh = await getView();
     if (!fresh?.state.enabled) throw new Error('请先开启当前聊天的记忆。');
@@ -371,7 +471,8 @@ export async function createMemory({ host, store, ui }) {
           suggestions: [],
         };
         const batch = C.makeBatch(delta, fresh.rounds, fresh.memory.through, '记忆助手分卷精修与旧账结案');
-        await storage.save(fresh.chat, { ...current.state, history: [...current.state.history, batch], compact: null }, current, () => capture()?.key === fresh.chat.key);
+        const vault = C.captureVault(current.state.vault, current.state, `分卷精修前备份（共 ${fresh.memory.through} 轮）`);
+        await storage.save(fresh.chat, { ...current.state, history: [...current.state.history, batch], compact: null, vault }, current, () => capture()?.key === fresh.chat.key);
       });
       report(`前 ${fresh.memory.through} 轮记忆已重构为锁定分卷（共 ${result.replaceChapters.length} 卷），原始逐轮记录完整保留。`, 'success');
     } finally {
@@ -380,7 +481,7 @@ export async function createMemory({ host, store, ui }) {
   }
 
   async function runAssistantCompression(level = 2, automatic = false) {
-    if (assistantRunning || migrationRunning) throw new Error('记忆助手正在处理另一项请求，请稍候。');
+    if (assistantRunning || migrationRunning || revisionRunning) throw new Error('记忆助手正在处理另一项请求，请稍候。');
     if (engine.running || generation) throw new Error('主回复或记忆整理进行中，请稍候。');
     const fresh = await getView();
     if (!fresh?.state.enabled) throw new Error('请先开启当前聊天的记忆。');
@@ -421,7 +522,7 @@ export async function createMemory({ host, store, ui }) {
   async function askAssistant(question, context = '') {
     const text = String(question || '').trim();
     if (!text) throw new Error('请先输入想询问的问题。');
-    if (assistantRunning) throw new Error('记忆助手正在处理中，请稍候。');
+    if (assistantRunning || revisionRunning) throw new Error('记忆助手正在处理中，请稍候。');
     assistantRunning = true;
     try {
       const cfg = config();
@@ -433,6 +534,37 @@ export async function createMemory({ host, store, ui }) {
       return answer;
     } finally {
       assistantRunning = false;
+    }
+  }
+
+  async function requestRevisionProposal(view, instruction) {
+    const text = String(instruction || '').trim();
+    if (!text) throw new Error('请先描述希望修改、精简或结案的内容。');
+    if (revisionRunning || assistantRunning || migrationRunning) throw new Error('记忆助手正在处理另一项请求，请稍候。');
+    if (engine.running || generation) throw new Error('主回复或记忆整理进行中，请稍候再使用编辑助手。');
+    revisionRunning = true;
+    try {
+      const cfg = config();
+      report('AI 记忆编辑助手正在拟定修改方案（1 次请求，尚未改动档案）…');
+      const messages = C.revisionProposalMessages(view.memory, text);
+      const payload = await api.payload(cfg, messages);
+      const raw = await api.request(payload, new AbortController().signal, cfg.timeoutSeconds);
+      const parsed = C.parseRevisionProposal(raw, view.memory);
+      revisionProposal = {
+        chatKey: view.chat.key,
+        revision: view.state.revision || '',
+        reply: parsed.reply,
+        changes: parsed.changes,
+        selectedIds: new Set(parsed.changes.map(c => c.changeId)),
+      };
+      report(
+        parsed.changes.length
+          ? `已生成 ${parsed.changes.length} 项改动预览，请核对后点击「确认应用」。`
+          : '助手已完成核对，本次无需改动档案。',
+        'success',
+      );
+    } finally {
+      revisionRunning = false;
     }
   }
 
@@ -467,10 +599,11 @@ export async function createMemory({ host, store, ui }) {
     return wrap;
   }
 
+  // ==================== TAB 1: 当前总览 ====================
   function renderChat(box, view) {
     if (!view) {
-      const empty = section('当前总览', '支持单角色聊天');
-      empty.append(node('p', host.currentChat()?.isGroup ? '暂不支持群聊模式，请打开单角色存档。' : '尚未打开角色聊天。打开任意新角色对话后会自动启用记忆，满 3 轮自动归档。', 'yt-empty'));
+      const empty = section('当前总览', '支持单角色聊天', 'compass');
+      empty.append(node('p', host.currentChat()?.isGroup ? '暂不支持群聊模式，请打开单角色存档。' : '尚未打开角色聊天。打开任意单角色对话后会自动开启记忆护航，满 3 轮自动建档。', 'yt-empty'));
       box.append(empty);
       return;
     }
@@ -479,6 +612,7 @@ export async function createMemory({ host, store, ui }) {
     const cfg = config();
     const overview = node('section', undefined, 'yt-section');
 
+    // Chat bar
     const topBar = node('div', undefined, 'yt-chat-bar');
     const titleGroup = node('div', undefined, 'yt-chat-meta');
     const branchLabel = loaded.branchLabel || '';
@@ -487,22 +621,28 @@ export async function createMemory({ host, store, ui }) {
     if (branchLabel && branchLabel !== chat.id) {
       titleNode.title = `原存档文件：${chat.id}`;
     }
-    const renameToggleBtn = button(renameOpenKey === chat.key ? '收起改名' : (branchLabel || loaded.owned ? '改名' : '命名支线'), () => {
-      if (renameOpenKey === chat.key) {
-        renameOpenKey = '';
-        renameDraft = '';
-      } else {
-        renameOpenKey = chat.key;
-        renameDraft = branchLabel || (loaded.owned && loaded.book
-          ? loaded.book.replace(new RegExp(`^砚台记忆-${String(chat.name || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-`), '')
-          : '');
-      }
-      void refresh({ force: true });
-    });
+    const renameToggleBtn = miniButton(
+      renameOpenKey === chat.key ? '收起' : (branchLabel || loaded.owned ? '改名' : '命名支线'),
+      'edit',
+      () => {
+        if (renameOpenKey === chat.key) {
+          renameOpenKey = '';
+          renameDraft = '';
+        } else {
+          renameOpenKey = chat.key;
+          renameDraft = branchLabel || (loaded.owned && loaded.book
+            ? loaded.book.replace(new RegExp(`^砚台记忆-${String(chat.name || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-`), '')
+            : '');
+        }
+        void refresh({ force: true });
+      },
+    );
     renameToggleBtn.classList.add('yt-rename-trigger');
     titleGroup.append(titleNode, renameToggleBtn);
     if (loaded.charBooks?.length) {
-      titleGroup.append(node('span', `角色世界书：${loaded.charBooks.join('、')}（并存生效）`, 'yt-pill'));
+      const coPill = node('span', `角色书并存：${loaded.charBooks.join('、')}`, 'yt-pill');
+      coPill.title = '与角色卡自带世界书完全叠加生效，互不覆盖';
+      titleGroup.append(coPill);
     }
     const enabledToggle = toggle('启用本聊天记忆', state.enabled, action(async event => {
       const checkbox = event.currentTarget;
@@ -520,10 +660,11 @@ export async function createMemory({ host, store, ui }) {
     topBar.append(titleGroup, enabledToggle.wrap);
     overview.append(topBar);
 
+    // Inline branch rename box
     if (renameOpenKey === chat.key) {
       const renameBox = node('div', undefined, 'yt-subpanel yt-rename-box');
       const charPart = String(chat.name || '聊天').replace(/[\\/:*?"<>|]/g, '').trim().slice(0, 20) || '聊天';
-      const renameField = inputField('当前存档支线名（与角色书架显示名及记忆世界书名联动）', renameDraft);
+      const renameField = inputField('当前存档支线名（联动角色书架与记忆世界书名）', renameDraft);
       renameField.input.placeholder = '例如：开场白3·雪夜 / 黑狼犬AU线（留空恢复原名）';
       renameField.input.maxLength = 48;
       const hintLine = node('p', '', 'yt-muted yt-rename-hint');
@@ -531,14 +672,14 @@ export async function createMemory({ host, store, ui }) {
         const v = String(val || '').replace(/[\\/:*?"<>|]/g, '').trim();
         if (!v) {
           hintLine.textContent = loaded.owned && loaded.book
-            ? `留空保存将恢复原存档文件名显示，已生成的记忆世界书「${loaded.book}」保持不变。`
-            : '输入易认的支线名后，首次满轮整理时会自动按该名称建立记忆世界书。';
+            ? `留空保存将恢复原存档显示名，已有世界书「${loaded.book}」不变。`
+            : '命名后，首次满轮整理时会自动按该名称建立记忆世界书。';
           return;
         }
         const preview = v.startsWith('砚台记忆-') ? v : `砚台记忆-${charPart}-${v}`;
         hintLine.textContent = loaded.owned && loaded.book
-          ? `保存后将把绑定记忆世界书重命名为「${preview}」（自动迁移条目并清理旧名，不丢进度）。`
-          : `当前尚未生成世界书文件；保存后首次满轮整理时将自动建立为「${preview}」。`;
+          ? `保存后将同步重命名世界书为「${preview}」（自动迁移并清理旧名）。`
+          : `首次满轮整理时将建立世界书「${preview}」。`;
       };
       updateRenameHint(renameDraft);
       renameField.input.addEventListener('input', () => {
@@ -553,7 +694,7 @@ export async function createMemory({ host, store, ui }) {
         if (result.renamedBook) {
           report(`已重命名支线与记忆世界书为「${result.book}」。`, 'success');
         } else if (result.branchLabel) {
-          report(`已保存支线名「${result.branchLabel}」，首次整理时将建立世界书「${result.previewBook}」。`, 'success');
+          report(`已保存支线名「${result.branchLabel}」。`, 'success');
         } else {
           report('已恢复默认存档显示名。', 'info');
         }
@@ -566,158 +707,307 @@ export async function createMemory({ host, store, ui }) {
         }
       });
       const renameActions = node('div', undefined, 'yt-inline');
-      const saveRenameBtn = button('保存名称', submitRename, true);
-      const cancelRenameBtn = button('取消', () => {
-        renameOpenKey = '';
-        renameDraft = '';
-        void refresh({ force: true });
-      });
-      renameActions.append(saveRenameBtn, cancelRenameBtn);
+      renameActions.append(
+        button('保存名称', submitRename, true, 'check'),
+        button('取消', () => { renameOpenKey = ''; renameDraft = ''; void refresh({ force: true }); }),
+      );
       renameBox.append(renameField.wrap, hintLine, renameActions);
       overview.append(renameBox);
     }
 
     if (loaded.fork) overview.append(node('p', '检测到分支存档副本，已默认暂停记忆；勾选上方开关可为此分支建立独立记忆书。', 'yt-notice'));
-    if (loaded.legacy) overview.append(node('p', '检测到旧版静读记忆，可在“整理配置 → 备份与导入导出”中迁移接管。', 'yt-notice'));
+    if (loaded.legacy) overview.append(node('p', '检测到旧版静读记忆，可在「整理配置 → 备份与导入导出」中一键迁移接管。', 'yt-notice'));
 
+    // Human-language Memory Health Card
+    const estimate = memoryEstimate(view);
+    const pending = Math.max(0, rounds.length - memory.through);
+    const sealedCount = memory.chapters?.length || (memory.through > 0 && !memory.openChapter ? 1 : 0);
+    const omittedRounds = (cfg.historyRounds > 0 && memory.through > cfg.historyRounds) ? (memory.through - cfg.historyRounds) : 0;
+    const pinnedCount = memory.pinnedFacts?.length || 0;
+
+    let healthTone = 'ok';
+    let healthTitle = '';
+    let healthSub = '';
+    if (engine.running) {
+      healthTone = 'busy';
+      healthTitle = '正在整理新剧情…';
+      healthSub = '完成后自动写入本聊天世界书，可继续阅读无需等待';
+    } else if (!state.enabled) {
+      healthTone = 'paused';
+      healthTitle = '本聊天记忆已暂停';
+      healthSub = memory.through > 0
+        ? `前 ${memory.through} 轮记录已安全留存，重新开启即可无缝续接`
+        : '打开上方开关后，满轮自动整理并注入前情';
+    } else if (state.holdMismatch && memory.through > rounds.length) {
+      healthTone = 'warn';
+      healthTitle = `防丢保护已锁定 · 原 ${memory.through} 轮记忆安全保留`;
+      healthSub = `当前聊天仅可见 ${rounds.length} 轮，未自动清除世界书（回复时原记忆仍继续生效）`;
+    } else if (state.lastError) {
+      healthTone = 'error';
+      healthTitle = '上次自动整理未完成，旧记忆完好保留';
+      healthSub = state.lastError;
+    } else if (state.pausedByUser) {
+      healthTone = 'warn';
+      healthTitle = '自动整理已手动暂停';
+      healthSub = '点下方「立即整理」成功后即恢复自动护航';
+    } else if (memory.through > 0) {
+      healthTone = 'ok';
+      healthTitle = `已记住前 ${memory.through} 轮 · 自动护航中`;
+      const parts = [];
+      if (omittedRounds > 0) parts.push(`发给 AI 已自动省掉前 ${omittedRounds} 轮旧文`);
+      if (pending >= cfg.frequency) parts.push(`当前有 ${pending} 轮待归档`);
+      else if (pending > 0) parts.push(`再聊 ${cfg.frequency - pending} 轮自动整理`);
+      else parts.push(`保留最近 ${cfg.historyRounds} 轮完整原文`);
+      if (pinnedCount > 0) parts.push(`${pinnedCount} 条置顶铁律常驻`);
+      healthSub = parts.join(' · ');
+    } else {
+      healthTone = 'ok';
+      healthTitle = `记忆护航已就绪 · 满 ${cfg.frequency} 轮自动建档`;
+      const left = Math.max(0, cfg.frequency - rounds.length);
+      healthSub = left > 0
+        ? `已聊 ${rounds.length} 轮，再聊 ${left} 轮首次整理${pinnedCount > 0 ? ` · ${pinnedCount} 条置顶铁律已生效` : ''}（0 轮看卡不空建世界书）`
+        : `已有 ${rounds.length} 轮可整理，下轮结束自动归档或点下方立即整理`;
+    }
+
+    const healthCard = node('div', undefined, 'yt-health-card');
+    healthCard.dataset.tone = healthTone;
+    const healthTop = node('div', undefined, 'yt-health-head');
+    const healthDot = node('span', undefined, 'yt-health-dot');
+    const healthCopy = node('div', undefined, 'yt-health-copy');
+    healthCopy.append(
+      node('strong', healthTitle, 'yt-health-title'),
+      node('p', healthSub, 'yt-health-sub'),
+    );
+    healthTop.append(healthDot, healthCopy);
+
+    const metrics = node('div', undefined, 'yt-health-metrics');
+    [
+      [`${memory.through}`, '已记轮数'],
+      [`${pending}`, '待记轮数'],
+      [`${sealedCount}`, '锁定分卷'],
+      [estimate.toLocaleString(), '注入估算 Token'],
+    ].forEach(([val, lbl]) => {
+      const m = node('div', undefined, 'yt-metric');
+      m.append(node('strong', val), node('span', lbl));
+      metrics.append(m);
+    });
+
+    const commands = node('div', undefined, 'yt-inline yt-health-actions');
+    const run = button('立即整理', action(async () => {
+      await engine.run(true);
+      noteDrafts.delete(chat.key);
+      await refresh({ force: true });
+    }), true, 'play');
+    run.classList.add('yt-memory-run');
+    run.disabled = !state.enabled || !!engine.running;
+    commands.append(run);
+
+    if (engine.running) {
+      const stop = button('停止', action(async () => {
+        engine.cancel();
+        report('已请求停止整理，旧记录完整保留。');
+      }), false, 'stop');
+      stop.classList.add('yt-memory-stop');
+      commands.append(stop);
+    } else if (memory.through > 0 && state.enabled && !state.holdMismatch) {
+      const rerunBtn = button('重整最近一批', action(async () => {
+        if (!await ui.confirm('将回退最近一批整理结果并重新整理（原版会先存入保险箱随时可一键恢复），继续？', { title: '重整最近一批记忆', confirmLabel: '开始重整' })) return;
+        await engine.rerunLatestBatch();
+        await refresh({ force: true });
+      }), false, 'rotateCcw');
+      rerunBtn.title = '对最近一次自动整理不满意时，一键退回该批并重新总结';
+      commands.append(rerunBtn);
+    }
+
+    if (state.lastError) {
+      commands.append(button('去测活排查', action(async () => {
+        pane = 'settings';
+        await refresh({ force: true });
+      }), false, 'plug'));
+    }
+    if (memory.through > 0 && estimate >= cfg.assistantWarnTokens) {
+      commands.append(button('去助手精简', action(async () => {
+        pane = 'assistant';
+        await refresh({ force: true });
+      }), false, 'sparkle'));
+    }
+
+    const footMeta = node('div', undefined, 'yt-health-foot');
+    const bookText = loaded.book
+      ? `世界书：${loaded.book}`
+      : `世界书：${branchLabel ? `满轮建「${storage.previewBookName(chat)}」` : '首次满轮自动建书'}`;
+    footMeta.append(
+      node('span', bookText, 'yt-muted'),
+      node('span', injectionText, 'yt-muted yt-memory-injection'),
+    );
+
+    healthCard.append(healthTop, metrics, commands, footMeta);
+    overview.append(healthCard);
+
+    // Hold Mismatch Guard
     if (state.holdMismatch && memory.through > rounds.length) {
       const guardBox = node('div', undefined, 'yt-subpanel yt-guard-box');
       guardBox.append(
         node(
           'p',
-          `防丢保护生效中：世界书内已保存完整的 ${memory.through} 轮记忆，多于当前聊天的 ${rounds.length} 轮。插件已锁定保护原记忆，不会自动清除（生成回复时该世界书记忆仍继续生效）。`,
+          `防丢保护生效中：世界书内已保存完整的 ${memory.through} 轮记忆，多于当前聊天的 ${rounds.length} 轮。插件已锁定保护原记忆，不会自动清除。`,
           'yt-guard-text',
         ),
       );
       const guardActions = node('div', undefined, 'yt-inline');
       const alignLabel = rounds.length > 0
-        ? `确认删楼重聊 · 对齐至第 ${rounds.length} 轮（原 ${memory.through} 轮留存保险箱）`
-        : `确认清空重开 · 重置为 0 轮（原 ${memory.through} 轮留存保险箱）`;
+        ? `确认删楼重聊 · 对齐至第 ${rounds.length} 轮（原 ${memory.through} 轮留保险箱）`
+        : `确认清空重开 · 重置为 0 轮（原 ${memory.through} 轮留保险箱）`;
       guardActions.append(
         button(alignLabel, action(async () => {
           const msg = rounds.length > 0
-            ? `确认将记忆进度对齐到当前第 ${rounds.length} 轮？原有的全部 ${memory.through} 轮记忆仍会妥善保存在内部保险箱中，随时可一键恢复。`
-            : `确认将当前记忆重置为 0 轮？原有的全部 ${memory.through} 轮记忆仍会妥善保存在内部保险箱中，随时可一键恢复。`;
+            ? `确认将记忆进度对齐到当前第 ${rounds.length} 轮？原有的全部 ${memory.through} 轮记忆仍会妥善保存在保险箱中，随时可一键恢复。`
+            : `确认将当前记忆重置为 0 轮？原有的全部 ${memory.through} 轮记忆仍会妥善保存在保险箱中，随时可一键恢复。`;
           if (!await ui.confirm(msg, { title: '确认对齐记忆进度', confirmLabel: '确认对齐' })) return;
           await engine.confirmAlign();
           await refresh({ force: true });
-        })),
+        }), false, 'shield'),
       );
       guardBox.append(guardActions);
       overview.append(guardBox);
     }
 
-    if (state.vault && Number(state.vault.through) > memory.through) {
+    // Vault Undo / Restore Box (supports both floor-deletion rollback AND post-edit / AI-revision undo!)
+    if (hasRestorableVault(state, memory)) {
       const vaultBox = node('div', undefined, 'yt-subpanel yt-vault-box');
-      vaultBox.append(
-        node(
-          'p',
-          `世界书保险箱存有回退前的完整第 1—${state.vault.through} 轮记忆备份（不占提示词 Token）。若此前为误操作，可随时一键恢复：`,
-          'yt-guard-text',
-        ),
-      );
+      const isHigher = Number(state.vault.through) > memory.through;
+      const vaultText = isHigher
+        ? `保险箱存有「${state.vault.reason || '历史备份'}」（完整第 1—${state.vault.through} 轮，不占提示词 Token），误操作随时可一键恢复：`
+        : `保险箱存有「${state.vault.reason || '修改前备份'}」（0 Token），如对刚才的改动不满意可随时一键悔棋：`;
+      vaultBox.append(node('p', vaultText, 'yt-guard-text'));
       const vaultActions = node('div', undefined, 'yt-inline');
       vaultActions.append(
-        button(`一键无损恢复全部 ${state.vault.through} 轮记忆 · 0 请求`, action(async () => {
+        button(isHigher ? `一键无损恢复全部 ${state.vault.through} 轮 · 0 请求` : '一键恢复改动前版本 · 0 请求', action(async () => {
           await engine.restoreVault();
           await refresh({ force: true });
-        }), true),
+        }), true, 'rotateCcw'),
       );
       vaultBox.append(vaultActions);
       overview.append(vaultBox);
     }
 
-    const estimate = memoryEstimate(view);
-    const sealedCount = memory.chapters?.length || (memory.through > 0 && !memory.openChapter ? 1 : 0);
-    const stats = node('div', undefined, 'yt-memory-stats');
-    [
-      [memory.through, '已记轮数'],
-      [Math.max(0, rounds.length - memory.through), '待记轮数'],
-      [sealedCount, '锁定分卷'],
-      [estimate.toLocaleString(), '注入估算 Token'],
-    ].forEach(([value, label]) => {
-      const item = node('div');
-      item.append(node('strong', String(value)), node('span', label));
-      stats.append(item);
-    });
-    overview.append(stats);
-
-    const commands = node('div', undefined, 'yt-inline');
-    const run = button('立即整理 · 1 次请求', action(async () => {
-      await engine.run(true);
-      noteDrafts.delete(chat.key);
-      await refresh({ force: true });
-    }), true);
-    run.classList.add('yt-memory-run');
-    run.disabled = !state.enabled || !!engine.running;
-
-    const stop = button('停止', action(async () => {
-      engine.cancel();
-      report('已请求停止整理，旧记录完整保留。');
-    }));
-    stop.classList.add('yt-memory-stop');
-    stop.disabled = !engine.running;
-    commands.append(run, stop);
-
-    if (memory.through > 0) {
-      const refreshFmtBtn = button('刷新世界书排版 · 0 请求', action(async () => {
-        await refreshWorldbookFormatOnly();
-        await refresh({ force: true });
-      }));
-      refreshFmtBtn.disabled = !state.enabled || !!engine.running;
-      commands.append(refreshFmtBtn);
-    }
-    overview.append(commands);
-
-    if (state.pausedByUser) {
-      overview.append(node('p', '已手动暂停自动整理；点击“立即整理”成功后恢复自动运行。', 'yt-notice'));
-    } else if (state.lastError) {
-      overview.append(node('p', `上次整理未完成：${state.lastError}`, 'yt-notice'));
-    }
-    if (estimate >= cfg.assistantWarnTokens) {
-      overview.append(node('p', `当前注入约 ${estimate.toLocaleString()} Token，可前往“记忆助手”合并浓缩超早期分卷。`, 'yt-notice'));
-    }
-
-    const metaList = node('div', undefined, 'yt-meta-lines');
-    const bookStatusLine = loaded.book
-      ? `绑定聊天世界书：${loaded.book}`
-      : branchLabel
-        ? `聊天世界书：首次满轮整理时将建立「${storage.previewBookName(chat)}」（0 轮看卡不空建世界书）`
-        : '聊天世界书：首次满轮整理时自动建立（0 轮看卡不空建世界书，不改动角色世界书）';
-    metaList.append(
-      node('p', `节奏：每 ${cfg.frequency} 轮自动整理 · 每满 ${cfg.chapterSpan} 轮封存一卷（永不重洗旧卷） · 保留最近 ${cfg.historyRounds} 轮对话原文（兼容手动 /hide 不丢记忆）`, 'yt-muted'),
-      node('p', bookStatusLine, 'yt-muted'),
-      node('p', injectionText, 'yt-muted yt-memory-injection'),
-    );
-    overview.append(metaList);
     box.append(overview);
 
+    // Pinned Facts Section (置顶铁律 · 0 API 请求 · 永不被 AI 改写)
+    const pinSec = section('置顶铁律', '0 请求硬注入 · 永不被 AI 改写', 'pin');
+    const pinList = memory.pinnedFacts || [];
+    if (pinList.length) {
+      const listEl = node('div', undefined, 'yt-pin-list');
+      for (const item of pinList) {
+        const row = node('div', undefined, 'yt-pin-item');
+        if (editingPinId === item.id) {
+          const editInput = node('input', undefined, 'yt-input yt-pin-edit-input');
+          editInput.type = 'text';
+          editInput.maxLength = 400;
+          editInput.value = editingPinDraft;
+          editInput.addEventListener('input', () => { editingPinDraft = editInput.value; });
+          const commitEdit = action(async () => {
+            const cleaned = editInput.value.trim();
+            if (!cleaned) throw new Error('铁律内容不能为空；若需删除请点删除按钮。');
+            const next = pinList.map(p => (p.id === item.id ? { ...p, text: cleaned } : p));
+            editingPinId = '';
+            editingPinDraft = '';
+            await savePinnedList(view, next, '置顶铁律已更新并同步世界书（0 请求）。');
+            await refresh({ force: true });
+          });
+          editInput.addEventListener('keydown', e => {
+            if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); void commitEdit(e); }
+            if (e.key === 'Escape') { editingPinId = ''; editingPinDraft = ''; void refresh({ force: true }); }
+          });
+          const rowBtns = node('div', undefined, 'yt-pin-item-actions');
+          rowBtns.append(
+            miniButton('保存', 'check', commitEdit, { primary: true }),
+            miniButton('取消', 'x', () => { editingPinId = ''; editingPinDraft = ''; void refresh({ force: true }); }),
+          );
+          row.append(editInput, rowBtns);
+        } else {
+          row.append(node('span', '', 'yt-pin-dot'));
+          row.append(node('span', item.text, 'yt-pin-text'));
+          const rowBtns = node('div', undefined, 'yt-pin-item-actions');
+          rowBtns.append(
+            miniButton('', 'edit', () => {
+              editingPinId = item.id;
+              editingPinDraft = item.text;
+              void refresh({ force: true });
+            }, { title: '编辑此条铁律' }),
+            miniButton('', 'x', action(async () => {
+              const next = pinList.filter(p => p.id !== item.id);
+              await savePinnedList(view, next, '已移除该条置顶铁律。');
+              await refresh({ force: true });
+            }), { title: '移除此条铁律', danger: true }),
+          );
+          row.append(rowBtns);
+        }
+        listEl.append(row);
+      }
+      pinSec.append(listEl);
+    } else {
+      pinSec.append(node('p', '写下绝不能忘的硬设定、外貌特征或秘密（如「主角对花生严重过敏」「两人已私下订婚」），会直接置顶注入提示词，不会被 AI 总结冲掉。', 'yt-muted yt-pin-empty'));
+    }
+
+    const addRow = node('div', undefined, 'yt-pin-add-row');
+    const addInput = node('input', undefined, 'yt-input');
+    addInput.type = 'text';
+    addInput.maxLength = 400;
+    addInput.value = pinnedInputDraft;
+    addInput.placeholder = '输入一条绝对不能忘的铁律，回车或点右侧添加…';
+    addInput.addEventListener('input', () => { pinnedInputDraft = addInput.value; });
+    const submitPin = action(async () => {
+      const val = addInput.value.trim();
+      if (!val) throw new Error('请先输入铁律内容。');
+      const next = [...pinList, { id: `pin-${C.uid()}`, text: val, createdAt: new Date().toISOString() }];
+      pinnedInputDraft = '';
+      await savePinnedList(view, next, '已添加置顶铁律并立即同步世界书（0 请求）。');
+      await refresh({ force: true });
+    });
+    addInput.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); void submitPin(e); }
+    });
+    const addBtn = button('添加', submitPin, true, 'plus');
+    addRow.append(addInput, addBtn);
+    pinSec.append(addRow);
+    box.append(pinSec);
+
+    // Collapsible Note / Shortcut to AI Editor
     const noteDetails = node('details', undefined, 'yt-memory-advanced');
     if (state.note || noteDrafts.get(chat.key)) noteDetails.open = true;
-    noteDetails.append(node('summary', state.note ? '纠正或补充记忆（已有待生效备注）' : '纠正或补充一处记忆'));
-    const field = inputField('事实修订备注（下次整理或点“立即整理”时生效）', noteDrafts.get(chat.key) ?? state.note, 'textarea');
-    field.input.rows = 3;
+    noteDetails.append(node('summary', state.note ? '下轮整理补充备注（已有待生效备注）' : '补充下轮整理备注（或直接让助手改记忆）'));
+    const field = inputField('事实修订备注（下次自动整理或点「立即整理」时一并生效）', noteDrafts.get(chat.key) ?? state.note, 'textarea');
+    field.input.rows = 2;
     field.input.placeholder = '例如：第 12 轮她只是在心里起意，并未当面说出；或：翡翠手镯仍在右腕未摘下。';
     field.input.addEventListener('input', () => noteDrafts.set(chat.key, field.input.value));
     const saveNoteBtn = button('保存备注', action(async () => {
       if (!state.enabled) throw new Error('请先开启当前聊天的记忆。');
+      const current = await storage.load(chat);
+      if (!await consentFor(chat, current)) return;
       await engine.saveNote(field.input.value);
       noteDrafts.delete(chat.key);
       report('修订备注已保存，将在下次整理时应用。', 'success');
-    }));
+    }), false, 'check');
     const noteActionRow = node('div', undefined, 'yt-inline');
     noteActionRow.append(saveNoteBtn);
     if (memory.through > 0) {
-      noteActionRow.append(button('直接手动编辑记忆 →', action(async () => {
-        recordEditDraft = createRecordEditDraft(view);
-        pane = 'records';
-        await refresh({ force: true });
-      })));
+      noteActionRow.append(
+        button('让记忆助手直接帮改', action(async () => {
+          pane = 'assistant';
+          await refresh({ force: true });
+        }), false, 'sparkle'),
+        button('去记忆档案手动编辑', action(async () => {
+          pane = 'records';
+          await refresh({ force: true });
+        }), false, 'edit'),
+      );
     }
     noteDetails.append(field.wrap, noteActionRow);
     box.append(noteDetails);
   }
 
+  // ==================== TAB 2: 记忆档案 (故事手账卡 + 轻量就地编辑 + 全局编辑) ====================
   function createRecordEditDraft(view) {
     const mem = view.memory;
     const usesCompact = Boolean(mem.compact && mem.compact.through === mem.through && mem.compact.summary);
@@ -767,9 +1057,7 @@ export async function createMemory({ host, store, ui }) {
       events: draft.events.filter(ev => !draft.removedEventRounds.has(ev.round)),
       removedEventRounds: [...draft.removedEventRounds],
     };
-    if (draft.usesCompact) {
-      payload.compactSummary = draft.compactSummary;
-    }
+    if (draft.usesCompact) payload.compactSummary = draft.compactSummary;
     if (draft.usesChapters) {
       payload.chapters = draft.chapters;
       payload.openChapter = draft.openChapter;
@@ -779,15 +1067,13 @@ export async function createMemory({ host, store, ui }) {
     return payload;
   }
 
-  async function saveRecordEditDraft(view) {
-    if (!recordEditDraft) return;
-    if (engine.running || generation) throw new Error('主回复或记忆整理进行中，请等完成后再保存手动修改。');
+  async function applyQuickEdit(view, payload, successLabel = '已保存修改并同步世界书（0 请求）') {
+    if (engine.running || generation) throw new Error('主回复或记忆整理进行中，请稍候再编辑。');
     const beforeTokens = memoryEstimate(view);
-    const payload = buildManualEditPayloadFromDraft(recordEditDraft);
     const res = await engine.applyManualEdit(payload);
-    recordEditDraft = null;
+    inlineEditTarget = null;
     if (!res.changed) {
-      report('未检测到内容变动，已退出编辑模式。', 'info');
+      report('未检测到内容变动。', 'info');
       await refresh({ force: true });
       return;
     }
@@ -799,10 +1085,17 @@ export async function createMemory({ host, store, ui }) {
       : savedDiff < 0
         ? `（+${Math.abs(savedDiff).toLocaleString()} Token）`
         : '';
-    const msg = `已保存手动修改并同步世界书（0 次请求 · 当前注入约 ${afterTokens.toLocaleString()} Token${diffNote}；修改前版本已自动备份到保险箱）。`;
+    const msg = `${successLabel}${diffNote}；修改前版本已存保险箱。`;
     report(msg, 'success');
     host.toast(msg, 'success');
     await refresh({ force: true });
+  }
+
+  async function saveRecordEditDraft(view) {
+    if (!recordEditDraft) return;
+    const payload = buildManualEditPayloadFromDraft(recordEditDraft);
+    recordEditDraft = null;
+    await applyQuickEdit(view, payload, '已保存全部手动修改并同步世界书（0 请求）');
   }
 
   function renderRecordsEditMode(box, view) {
@@ -811,16 +1104,16 @@ export async function createMemory({ host, store, ui }) {
     const makeActionBar = (top = true) => {
       const bar = node('div', undefined, `yt-edit-bar${top ? '' : ' is-bottom'}`);
       if (top) {
-        bar.append(node('p', '手动编辑模式（0 次模型请求）：可一次修改多处细节、结案或删去冗余条目以压低 Token；保存后立即写入世界书，后续自动整理将在此基础上续写，且原记忆会自动留一份在保险箱。', 'yt-edit-intro'));
+        bar.append(node('p', '全局手动编辑模式（0 次模型请求）：可一次修改多处细节、结案或删去冗余条目压低 Token；保存后立即同步世界书，修改前版本自动留存保险箱。', 'yt-edit-intro'));
       }
       const btns = node('div', undefined, 'yt-inline');
       btns.append(
-        button('保存全部修改并同步世界书', action(async () => { await saveRecordEditDraft(view); }), true),
+        button('保存全部修改并同步世界书', action(async () => { await saveRecordEditDraft(view); }), true, 'check'),
         button('放弃修改', action(async () => {
           recordEditDraft = null;
           report('已放弃未保存的手动编辑。', 'info');
           await refresh({ force: true });
-        })),
+        }), false, 'x'),
       );
       bar.append(btns);
       return bar;
@@ -828,8 +1121,7 @@ export async function createMemory({ host, store, ui }) {
 
     box.append(makeActionBar(true));
 
-    // 1. 当前场景与知情边界
-    const sceneSec = section('当前场景与知情边界', '清空任意项即移除对应锚点');
+    const sceneSec = section('当前场景与知情边界', '清空任意项即移除对应锚点', 'mapPin');
     const sceneGrid = node('div', undefined, 'yt-edit-grid');
     const fTime = inputField('当前时间', draft.scene.time);
     fTime.input.addEventListener('input', () => { draft.scene.time = fTime.input.value; });
@@ -841,14 +1133,12 @@ export async function createMemory({ host, store, ui }) {
     fPresent.input.addEventListener('input', () => { draft.scene.presentText = fPresent.input.value; });
     const fSecrets = inputField('双方知情差（每行一条，删行即清除）', draft.scene.secretsText, 'textarea');
     fSecrets.input.rows = 3;
-    fSecrets.input.placeholder = '每行一条客观知情差，例如：主角尚不知晓某人暗中调换了密信';
     fSecrets.input.addEventListener('input', () => { draft.scene.secretsText = fSecrets.input.value; });
     sceneSec.append(sceneGrid, fPresent.wrap, fSecrets.wrap);
     box.append(sceneSec);
 
-    // 2. 分卷主线纪要 / 合卷浓缩视图 / 旧版平铺摘要
     if (draft.usesCompact) {
-      const compactSec = section('合卷浓缩视图（当前生效中）', '修改后直接更新当前注入摘要；留空则自动撤销浓缩恢复分卷');
+      const compactSec = section('合卷浓缩视图（生效中）', '留空即自动撤销浓缩恢复分卷', 'book');
       const fCompact = inputField('合卷浓缩摘要正文', draft.compactSummary, 'textarea');
       fCompact.input.rows = 7;
       fCompact.input.addEventListener('input', () => { draft.compactSummary = fCompact.input.value; });
@@ -857,7 +1147,7 @@ export async function createMemory({ host, store, ui }) {
     }
 
     if (draft.usesChapters) {
-      const chapSec = section('分卷主线纪要', `共 ${draft.chapters.length} 卷已封存${draft.openChapter ? ' + 当前阶段' : ''} · 精简正文可直接压低 Token`);
+      const chapSec = section('分卷主线纪要', `共 ${draft.chapters.length} 卷已封存${draft.openChapter ? ' + 当前阶段' : ''}`, 'book');
       if (!draft.chapters.length && !draft.openChapter) {
         chapSec.append(node('p', '当前分卷已全部清空，可点击下方按钮补充一段阶段纪要。', 'yt-muted'));
       }
@@ -865,10 +1155,10 @@ export async function createMemory({ host, store, ui }) {
         const card = node('div', undefined, 'yt-edit-card');
         const head = node('div', undefined, 'yt-edit-card-head');
         head.append(node('strong', `第 ${idx + 1} 卷（第 ${ch.fromRound}—${ch.toRound} 轮）`));
-        head.append(button('删去本卷', action(async () => {
+        head.append(miniButton('删去本卷', 'trash', action(async () => {
           draft.chapters.splice(idx, 1);
           await refresh({ force: true });
-        })));
+        }), { danger: true }));
         const titleField = inputField('卷标题', ch.title || '');
         titleField.input.addEventListener('input', () => { ch.title = titleField.input.value; });
         const bodyField = inputField('卷纪要正文', ch.summary || '', 'textarea');
@@ -882,10 +1172,10 @@ export async function createMemory({ host, store, ui }) {
         const card = node('div', undefined, 'yt-edit-card');
         const head = node('div', undefined, 'yt-edit-card-head');
         head.append(node('strong', `当前阶段（第 ${oc.fromRound}—${oc.toRound} 轮）`));
-        head.append(button('清空当前阶段', action(async () => {
+        head.append(miniButton('清空', 'trash', action(async () => {
           draft.openChapter = null;
           await refresh({ force: true });
-        })));
+        }), { danger: true }));
         const titleField = inputField('阶段标题', oc.title || '');
         titleField.input.addEventListener('input', () => { oc.title = titleField.input.value; });
         const bodyField = inputField('当前阶段纪要正文', oc.summary || '', 'textarea');
@@ -894,20 +1184,15 @@ export async function createMemory({ host, store, ui }) {
         card.append(head, titleField.wrap, bodyField.wrap);
         chapSec.append(card);
       } else {
-        chapSec.append(button('＋ 新增当前阶段纪要', action(async () => {
+        chapSec.append(button('新增当前阶段纪要', action(async () => {
           const lastEnd = draft.chapters.at(-1)?.toRound || 0;
-          draft.openChapter = {
-            fromRound: Math.min(mem.through, lastEnd + 1),
-            toRound: mem.through,
-            title: '',
-            summary: '',
-          };
+          draft.openChapter = { fromRound: Math.min(mem.through, lastEnd + 1), toRound: mem.through, title: '', summary: '' };
           await refresh({ force: true });
-        })));
+        }), false, 'plus'));
       }
       box.append(chapSec);
     } else {
-      const sumSec = section('主线纪要（累计摘要）', '直接改写或精简正文');
+      const sumSec = section('主线纪要（累计摘要）', '直接改写或精简正文', 'book');
       const fSum = inputField('累计主线纪要', draft.summary, 'textarea');
       fSum.input.rows = 7;
       fSum.input.addEventListener('input', () => { draft.summary = fSum.input.value; });
@@ -915,9 +1200,8 @@ export async function createMemory({ host, store, ui }) {
       box.append(sumSec);
     }
 
-    // 3. 开放线程与有效约定（支持修改、标为结案、彻底删除与新增）
     const visibleThreads = draft.threads.filter(t => !draft.removedThreadIds.has(t.id));
-    const threadSec = section('开放线程与约定管理', `共 ${visibleThreads.length} 条 · 标为「已结案」或删除可立刻减少提示词占用`);
+    const threadSec = section('线索与约定管理', `共 ${visibleThreads.length} 条`, 'flag');
     const STATE_OPTIONS = [
       ['open', '进行中（注入）'],
       ['blocked', '受阻等待（注入）'],
@@ -946,32 +1230,25 @@ export async function createMemory({ host, store, ui }) {
         if (val === curState) opt.selected = true;
         stateSelect.append(opt);
       }
-      const delBtn = button('删除', action(async () => {
-        if (t.id && mem.threads.some(orig => orig.id === t.id)) {
-          draft.removedThreadIds.add(t.id);
-        } else {
+      const delBtn = miniButton('删除', 'trash', action(async () => {
+        if (t.id && mem.threads.some(orig => orig.id === t.id)) draft.removedThreadIds.add(t.id);
+        else {
           const i = draft.threads.indexOf(t);
           if (i >= 0) draft.threads.splice(i, 1);
         }
         await refresh({ force: true });
-      }));
+      }), { danger: true });
       head.append(kindSelect, stateSelect, delBtn);
 
       const fTitle = inputField('标题', t.title || '');
       fTitle.input.addEventListener('input', () => { t.title = fTitle.input.value; });
       const fContent = inputField('已确认内容', t.known || t.content || '', 'textarea');
       fContent.input.rows = 2;
-      fContent.input.addEventListener('input', () => {
-        t.known = fContent.input.value;
-        t.content = fContent.input.value;
-      });
+      fContent.input.addEventListener('input', () => { t.known = fContent.input.value; t.content = fContent.input.value; });
       const subGrid = node('div', undefined, 'yt-edit-grid');
       const initialUnknown = t.unknown || (t.due && !['未说明', '未明'].includes(t.due) ? t.due : '');
       const fUnknown = inputField('条件／待解（可留空）', initialUnknown);
-      fUnknown.input.addEventListener('input', () => {
-        t.unknown = fUnknown.input.value;
-        t.due = '未说明';
-      });
+      fUnknown.input.addEventListener('input', () => { t.unknown = fUnknown.input.value; t.due = '未说明'; });
       const fStatus = inputField('进展简述', t.status || '');
       fStatus.input.addEventListener('input', () => { t.status = fStatus.input.value; });
       stateSelect.addEventListener('change', () => {
@@ -985,20 +1262,15 @@ export async function createMemory({ host, store, ui }) {
         }
       });
       subGrid.append(fUnknown.wrap, fStatus.wrap);
-
       card.append(head, fTitle.wrap, fContent.wrap, subGrid);
       return card;
     };
 
     const activeDraftThreads = visibleThreads.filter(t => !['resolved', 'dropped', 'superseded'].includes(t.state || 'open'));
     const closedDraftThreads = visibleThreads.filter(t => ['resolved', 'dropped', 'superseded'].includes(t.state || 'open'));
-
-    if (!activeDraftThreads.length) {
-      threadSec.append(node('p', '当前没有进行中的线程，可点击下方按钮手动新增。', 'yt-muted'));
-    } else {
-      activeDraftThreads.forEach(t => threadSec.append(renderThreadEditorCard(t)));
-    }
-    threadSec.append(button('＋ 新增一条线程 / 约定', action(async () => {
+    if (!activeDraftThreads.length) threadSec.append(node('p', '当前没有进行中的线索或约定。', 'yt-muted'));
+    else activeDraftThreads.forEach(t => threadSec.append(renderThreadEditorCard(t)));
+    threadSec.append(button('新增一条线索 / 约定', action(async () => {
       draft.threads.push({
         id: `t-manual-${C.uid()}`,
         kind: '约定',
@@ -1017,18 +1289,17 @@ export async function createMemory({ host, store, ui }) {
         relatedEventIds: [],
       });
       await refresh({ force: true });
-    })));
+    }), false, 'plus'));
     if (closedDraftThreads.length) {
       const closedWrap = node('details', undefined, 'yt-memory-advanced');
-      closedWrap.append(node('summary', `已结案／归档事项（${closedDraftThreads.length} 条 · 展开可重开或删除）`));
+      closedWrap.append(node('summary', `已结案／归档事项（${closedDraftThreads.length} 条）`));
       closedDraftThreads.forEach(t => closedWrap.append(renderThreadEditorCard(t)));
       threadSec.append(closedWrap);
     }
     box.append(threadSec);
 
-    // 4. 逐轮事件全表（折叠式单轮编辑 + 删减冗余轮次，不影响已整理轮次进度）
     const activeEvents = draft.events.filter(ev => !draft.removedEventRounds.has(ev.round));
-    const evSec = section('逐轮事件全表编辑', `当前保留 ${activeEvents.length} 轮记录 · 删去冗余记录不改变已归档轮数`);
+    const evSec = section('逐轮事件编辑', `保留 ${activeEvents.length} 轮记录 · 删去不改总轮数`, 'clock');
     if (activeEvents.length > 12) {
       evSec.append(button(
         allRows ? '收起为最近 12 轮' : `展开全部 ${activeEvents.length} 轮`,
@@ -1067,7 +1338,7 @@ export async function createMemory({ host, store, ui }) {
       fEvDesc.input.addEventListener('input', () => { ev.description = fEvDesc.input.value; });
 
       const itemGrid = node('div', undefined, 'yt-edit-grid');
-      const fItemName = inputField('关键信物名称（留空则移除）', ev.item?.name || '');
+      const fItemName = inputField('关键信物名称（留空移除）', ev.item?.name || '');
       const fItemReason = inputField('信物来历／归属状态', ev.item?.reason || '');
       const syncItem = () => {
         const name = fItemName.input.value.trim();
@@ -1078,18 +1349,18 @@ export async function createMemory({ host, store, ui }) {
       fItemReason.input.addEventListener('input', syncItem);
       itemGrid.append(fItemName.wrap, fItemReason.wrap);
 
-      const fCons = inputField('暗线后果（每行一条，可留空）', (ev.consequences || []).join('\n'), 'textarea');
+      const fCons = inputField('暗线后果（每行一条）', (ev.consequences || []).join('\n'), 'textarea');
       fCons.input.rows = 2;
       fCons.input.addEventListener('input', () => {
         ev.consequences = fCons.input.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
       });
 
       const evActions = node('div', undefined, 'yt-inline');
-      evActions.append(button(`删去第 ${ev.round} 轮事件记录`, action(async () => {
+      evActions.append(miniButton(`删去第 ${ev.round} 轮记录`, 'trash', action(async () => {
         draft.removedEventRounds.add(ev.round);
         draft.expandedEditRounds.delete(ev.round);
         await refresh({ force: true });
-      })));
+      }), { danger: true }));
 
       body.append(rowGrid, fEvDesc.wrap, itemGrid, fCons.wrap, evActions);
       det.append(sum, body);
@@ -1100,176 +1371,796 @@ export async function createMemory({ host, store, ui }) {
   }
 
   function renderRecords(box, view) {
-    if (!view?.memory.through) {
-      recordEditDraft = null;
-      box.append(node('p', '当前聊天尚无已归档记忆。对话满 3 轮或点击“立即整理”后即可在此查阅。', 'yt-empty'));
+    if (!view) {
+      box.append(node('p', '请先打开一个单角色聊天后再查阅记忆档案。', 'yt-empty'));
       return;
     }
-    if (recordEditDraft && recordEditDraft.chatKey !== view.chat.key) {
+    const mem = view.memory;
+    if (!mem.through) {
       recordEditDraft = null;
+      inlineEditTarget = null;
+      if (mem.pinnedFacts?.length) {
+        const pinOnly = section('已生效置顶铁律', `${mem.pinnedFacts.length} 条 · 前往总览可增删`, 'pin');
+        const list = node('div', undefined, 'yt-pin-list');
+        mem.pinnedFacts.forEach(f => {
+          const item = node('div', undefined, 'yt-pin-item');
+          item.append(node('span', '', 'yt-pin-dot'), node('span', f.text, 'yt-pin-text'));
+          list.append(item);
+        });
+        pinOnly.append(list);
+        box.append(pinOnly);
+      }
+      box.append(node('p', '当前聊天尚无已归档剧情记录。对话满 3 轮或点击「立即整理」后即可在此按手账卡片查阅。', 'yt-empty'));
+      return;
     }
+    if (recordEditDraft && recordEditDraft.chatKey !== view.chat.key) recordEditDraft = null;
+    if (inlineEditTarget && inlineEditTarget.chatKey !== view.chat.key) inlineEditTarget = null;
     if (recordEditDraft) {
       renderRecordsEditMode(box, view);
       return;
     }
-    const mem = view.memory;
-    const estTokens = memoryEstimate(view);
 
+    const estTokens = memoryEstimate(view);
     const toolbar = node('div', undefined, 'yt-record-toolbar');
-    toolbar.append(
-      node('span', `已归档 ${mem.through} 轮 · 当前注入约 ${estTokens.toLocaleString()} Token`, 'yt-muted'),
-      button('手动编辑记忆（0 请求）', action(async () => {
+    toolbar.append(node('span', `已归档 ${mem.through} 轮 · 当前注入约 ${estTokens.toLocaleString()} Token`, 'yt-muted'));
+    const toolBtns = node('div', undefined, 'yt-inline');
+    toolBtns.append(
+      miniButton('让助手帮改', 'sparkle', action(async () => {
+        pane = 'assistant';
+        await refresh({ force: true });
+      })),
+      miniButton('全局手改（0 请求）', 'edit', action(async () => {
         if (engine.running || generation) throw new Error('主回复或记忆整理进行中，请稍候再进入编辑。');
+        inlineEditTarget = null;
         recordEditDraft = createRecordEditDraft(view);
         await refresh({ force: true });
-      }), true),
+      }), { primary: true }),
     );
+    toolbar.append(toolBtns);
     box.append(toolbar);
 
-    if (mem.scene) {
-      const sceneSec = section('当前场景与知情边界', '防跨角色读心锚点');
-      const lines = [
-        `时间：${mem.scene.time || '未明'} ｜ 地点：${mem.scene.location || '未明'} ｜ 在场：${mem.scene.present?.join('、') || '未明'}`,
-      ];
-      if (mem.scene.secrets?.length) {
-        lines.push(`双方知情差：${mem.scene.secrets.join('；')}`);
-      }
-      sceneSec.append(node('p', lines.join('\n'), 'yt-memory-prose'));
-      box.append(sceneSec);
+    // 0. Pinned facts strip (if any)
+    if (mem.pinnedFacts?.length) {
+      const pinStrip = node('div', undefined, 'yt-journal-card yt-pin-strip');
+      const pHead = node('div', undefined, 'yt-card-head');
+      const pTitle = node('div', undefined, 'yt-card-title');
+      pTitle.append(svgIcon('pin', 13), node('strong', `置顶铁律（${mem.pinnedFacts.length} 条）`));
+      pHead.append(pTitle, miniButton('去管理', 'arrowRight', () => { pane = 'chat'; void refresh({ force: true }); }));
+      pinStrip.append(pHead);
+      const ul = node('div', undefined, 'yt-pin-strip-list');
+      mem.pinnedFacts.forEach(f => ul.append(node('div', f.text, 'yt-pin-strip-line')));
+      pinStrip.append(ul);
+      box.append(pinStrip);
     }
 
-    const activeSummary = (mem.compact && mem.compact.through === mem.through && mem.compact.summary)
-      ? mem.compact.summary
-      : mem.summary;
-    const volHint = mem.compact && mem.compact.through === mem.through
+    // 1. 此刻场景卡 (Story-Journal Scene Card + Inline Edit)
+    const sceneSec = section('此刻场景与知情边界', '防跨角色读心锚点', 'mapPin');
+    if (inlineEditTarget?.kind === 'scene') {
+      const ed = inlineEditTarget;
+      const card = node('div', undefined, 'yt-journal-card yt-inline-editor');
+      const g = node('div', undefined, 'yt-edit-grid');
+      const fT = inputField('当前时间', ed.time);
+      fT.input.addEventListener('input', () => { ed.time = fT.input.value; });
+      const fL = inputField('当前地点', ed.location);
+      fL.input.addEventListener('input', () => { ed.location = fL.input.value; });
+      g.append(fT.wrap, fL.wrap);
+      const fP = inputField('在场人物（顿号或逗号分隔）', ed.presentText);
+      fP.input.addEventListener('input', () => { ed.presentText = fP.input.value; });
+      const fS = inputField('双方知情差（每行一条）', ed.secretsText, 'textarea');
+      fS.input.rows = 3;
+      fS.input.addEventListener('input', () => { ed.secretsText = fS.input.value; });
+      const row = node('div', undefined, 'yt-inline');
+      row.append(
+        button('保存场景', action(async () => {
+          const present = ed.presentText.split(/[、,，；;]+/).map(s => s.trim()).filter(Boolean);
+          const secrets = ed.secretsText.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+          const time = ed.time.trim(), location = ed.location.trim();
+          const scene = (time || location || present.length || secrets.length) ? { time, location, present, secrets } : null;
+          await applyQuickEdit(view, { scene }, '场景锚点已更新（0 请求）');
+        }), true, 'check'),
+        button('取消', () => { inlineEditTarget = null; void refresh({ force: true }); }),
+      );
+      card.append(g, fP.wrap, fS.wrap, row);
+      sceneSec.append(card);
+    } else if (mem.scene) {
+      const card = node('div', undefined, 'yt-journal-card yt-scene-card');
+      const chipsRow = node('div', undefined, 'yt-scene-chips');
+      const makeChip = (ico, label, val) => {
+        const chip = node('div', undefined, 'yt-scene-chip');
+        chip.append(svgIcon(ico, 13), node('span', label, 'yt-scene-chip-lbl'), node('strong', val || '未明'));
+        return chip;
+      };
+      chipsRow.append(
+        makeChip('clock', '时间', mem.scene.time),
+        makeChip('mapPin', '地点', mem.scene.location),
+        makeChip('users', '在场', mem.scene.present?.join('、')),
+      );
+      const editSceneBtn = miniButton('编辑', 'edit', () => {
+        inlineEditTarget = {
+          chatKey: view.chat.key,
+          kind: 'scene',
+          time: mem.scene?.time || '',
+          location: mem.scene?.location || '',
+          presentText: Array.isArray(mem.scene?.present) ? mem.scene.present.join('、') : '',
+          secretsText: Array.isArray(mem.scene?.secrets) ? mem.scene.secrets.join('\n') : '',
+        };
+        void refresh({ force: true });
+      });
+      const topRow = node('div', undefined, 'yt-scene-top');
+      topRow.append(chipsRow, editSceneBtn);
+      card.append(topRow);
+      if (mem.scene.secrets?.length) {
+        const secretBox = node('div', undefined, 'yt-secret-box');
+        const sh = node('div', undefined, 'yt-secret-head');
+        sh.append(svgIcon('eyeOff', 13), node('span', '知情差 · 防读心边界'));
+        secretBox.append(sh);
+        mem.scene.secrets.forEach(s => secretBox.append(node('p', s, 'yt-secret-line')));
+        card.append(secretBox);
+      }
+      sceneSec.append(card);
+    } else {
+      const emptyRow = node('div', undefined, 'yt-inline');
+      emptyRow.append(
+        node('span', '尚未记录场景锚点。', 'yt-muted'),
+        miniButton('补充场景', 'plus', () => {
+          inlineEditTarget = { chatKey: view.chat.key, kind: 'scene', time: '', location: '', presentText: '', secretsText: '' };
+          void refresh({ force: true });
+        }),
+      );
+      sceneSec.append(emptyRow);
+    }
+    box.append(sceneSec);
+
+    // 2. 分卷主线纪要卡 (Story-Journal Chapter Cards + Per-Chapter Inline Edit)
+    const hasActiveCompact = Boolean(mem.compact && mem.compact.through === mem.through && mem.compact.summary);
+    const volHint = hasActiveCompact
       ? '合卷浓缩视图生效中'
       : `已锁定 ${mem.chapters?.length || 0} 卷 · 封存旧卷永不重洗`;
-    const chronicleSec = section('分卷主线纪要', volHint);
-    chronicleSec.append(node('p', activeSummary || '暂无摘要。', 'yt-memory-prose'));
+    const chronicleSec = section('分卷主线纪要', volHint, 'book');
+
+    if (hasActiveCompact) {
+      const card = node('div', undefined, 'yt-journal-card yt-chapter-card is-open');
+      if (inlineEditTarget?.kind === 'compact') {
+        const ed = inlineEditTarget;
+        const fC = inputField('合卷浓缩摘要正文（留空撤销浓缩）', ed.summary, 'textarea');
+        fC.input.rows = 6;
+        fC.input.addEventListener('input', () => { ed.summary = fC.input.value; });
+        const row = node('div', undefined, 'yt-inline');
+        row.append(
+          button('保存浓缩摘要', action(async () => {
+            await applyQuickEdit(view, { compactSummary: ed.summary }, '浓缩视图已更新（0 请求）');
+          }), true, 'check'),
+          button('取消', () => { inlineEditTarget = null; void refresh({ force: true }); }),
+        );
+        card.append(fC.wrap, row);
+      } else {
+        const head = node('div', undefined, 'yt-card-head');
+        head.append(node('span', '合卷浓缩视图', 'yt-pill yt-edit-badge'));
+        const btns = node('div', undefined, 'yt-inline');
+        btns.append(
+          miniButton('编辑', 'edit', () => {
+            inlineEditTarget = { chatKey: view.chat.key, kind: 'compact', summary: mem.compact.summary };
+            void refresh({ force: true });
+          }),
+          miniButton('撤销浓缩', 'rotateCcw', action(async () => {
+            await clearAssistantCompression();
+            await refresh({ force: true });
+          })),
+        );
+        head.append(btns);
+        card.append(head, node('p', mem.compact.summary, 'yt-journal-prose'));
+      }
+      chronicleSec.append(card);
+    } else if ((mem.chapters && mem.chapters.length) || mem.openChapter) {
+      const list = node('div', undefined, 'yt-chapter-list');
+      (mem.chapters || []).forEach(ch => {
+        const card = node('div', undefined, 'yt-journal-card yt-chapter-card');
+        if (inlineEditTarget?.kind === 'chapter' && inlineEditTarget.target === 'chapter' && inlineEditTarget.index === ch.index) {
+          const ed = inlineEditTarget;
+          const fT = inputField(`第 ${ch.index} 卷标题`, ed.title);
+          fT.input.addEventListener('input', () => { ed.title = fT.input.value; });
+          const fB = inputField(`第 ${ch.index} 卷纪要（第 ${ch.fromRound}—${ch.toRound} 轮）`, ed.summary, 'textarea');
+          fB.input.rows = 5;
+          fB.input.addEventListener('input', () => { ed.summary = fB.input.value; });
+          const row = node('div', undefined, 'yt-inline');
+          row.append(
+            button('保存本卷', action(async () => {
+              const nextChapters = C.clone(mem.chapters).map(c => (c.index === ch.index ? { ...c, title: ed.title, summary: ed.summary } : c));
+              await applyQuickEdit(view, { chapters: nextChapters, openChapter: mem.openChapter }, `第 ${ch.index} 卷已保存（0 请求）`);
+            }), true, 'check'),
+            button('取消', () => { inlineEditTarget = null; void refresh({ force: true }); }),
+          );
+          card.append(fT.wrap, fB.wrap, row);
+        } else {
+          const head = node('div', undefined, 'yt-card-head');
+          const titleBox = node('div', undefined, 'yt-card-title');
+          titleBox.append(
+            node('span', `第 ${ch.index} 卷`, 'yt-vol-badge'),
+            node('strong', ch.title || '阶段纪要'),
+            node('span', `第 ${ch.fromRound}—${ch.toRound} 轮`, 'yt-muted'),
+          );
+          head.append(titleBox, miniButton('编辑', 'edit', () => {
+            inlineEditTarget = { chatKey: view.chat.key, kind: 'chapter', target: 'chapter', index: ch.index, title: ch.title || '', summary: ch.summary || '' };
+            void refresh({ force: true });
+          }));
+          card.append(head, node('p', ch.summary, 'yt-journal-prose'));
+        }
+        list.append(card);
+      });
+
+      if (mem.openChapter) {
+        const oc = mem.openChapter;
+        const card = node('div', undefined, 'yt-journal-card yt-chapter-card is-open');
+        if (inlineEditTarget?.kind === 'chapter' && inlineEditTarget.target === 'openChapter') {
+          const ed = inlineEditTarget;
+          const fT = inputField('当前阶段标题', ed.title);
+          fT.input.addEventListener('input', () => { ed.title = fT.input.value; });
+          const fB = inputField(`当前阶段纪要（第 ${oc.fromRound}—${oc.toRound} 轮）`, ed.summary, 'textarea');
+          fB.input.rows = 5;
+          fB.input.addEventListener('input', () => { ed.summary = fB.input.value; });
+          const row = node('div', undefined, 'yt-inline');
+          row.append(
+            button('保存当前阶段', action(async () => {
+              const nextOpen = ed.summary.trim() ? { ...oc, title: ed.title, summary: ed.summary } : null;
+              await applyQuickEdit(view, { chapters: mem.chapters, openChapter: nextOpen }, '当前阶段纪要已保存（0 请求）');
+            }), true, 'check'),
+            button('取消', () => { inlineEditTarget = null; void refresh({ force: true }); }),
+          );
+          card.append(fT.wrap, fB.wrap, row);
+        } else {
+          const head = node('div', undefined, 'yt-card-head');
+          const titleBox = node('div', undefined, 'yt-card-title');
+          titleBox.append(
+            node('span', '进行中', 'yt-vol-badge is-open'),
+            node('strong', oc.title || '当前阶段'),
+            node('span', `第 ${oc.fromRound}—${oc.toRound} 轮`, 'yt-muted'),
+          );
+          head.append(titleBox, miniButton('编辑', 'edit', () => {
+            inlineEditTarget = { chatKey: view.chat.key, kind: 'chapter', target: 'openChapter', title: oc.title || '', summary: oc.summary || '' };
+            void refresh({ force: true });
+          }));
+          card.append(head, node('p', oc.summary, 'yt-journal-prose'));
+        }
+        list.append(card);
+      }
+      chronicleSec.append(list);
+    } else {
+      const card = node('div', undefined, 'yt-journal-card yt-chapter-card');
+      if (inlineEditTarget?.kind === 'summary') {
+        const ed = inlineEditTarget;
+        const fS = inputField('主线纪要', ed.summary, 'textarea');
+        fS.input.rows = 6;
+        fS.input.addEventListener('input', () => { ed.summary = fS.input.value; });
+        const row = node('div', undefined, 'yt-inline');
+        row.append(
+          button('保存纪要', action(async () => {
+            await applyQuickEdit(view, { summary: ed.summary }, '主线纪要已保存（0 请求）');
+          }), true, 'check'),
+          button('取消', () => { inlineEditTarget = null; void refresh({ force: true }); }),
+        );
+        card.append(fS.wrap, row);
+      } else {
+        const head = node('div', undefined, 'yt-card-head');
+        head.append(node('strong', '累计主线纪要'), miniButton('编辑', 'edit', () => {
+          inlineEditTarget = { chatKey: view.chat.key, kind: 'summary', summary: mem.summary || '' };
+          void refresh({ force: true });
+        }));
+        card.append(head, node('p', mem.summary || '暂无摘要。', 'yt-journal-prose'));
+      }
+      chronicleSec.append(card);
+    }
     box.append(chronicleSec);
 
+    // 3. 关键信物与状态卡片栅格 (Replacing HTML Table!)
     const anchors = C.extractLongTermAnchors(mem);
     if (anchors.items.length) {
-      const itemSec = section('关键信物与状态账本', `常驻保留 ${anchors.items.length} 项核心物品／凭证`);
-      itemSec.append(readableTable(
-        ['记录轮次', '信物／凭证名称', '来历与当前归属状态'],
-        anchors.items.map(it => [
-          it.firstRound === it.round ? `第 ${it.round} 轮` : `第 ${it.firstRound}→${it.round} 轮`,
-          it.name,
-          it.reason,
-        ]),
-      ));
+      const itemSec = section('关键信物与状态', `常驻保留 ${anchors.items.length} 项`, 'bookmark');
+      const grid = node('div', undefined, 'yt-anchor-grid');
+      anchors.items.forEach(it => {
+        const card = node('div', undefined, 'yt-journal-card yt-anchor-card');
+        const head = node('div', undefined, 'yt-card-head');
+        head.append(
+          node('strong', it.name, 'yt-anchor-name'),
+          node('span', it.firstRound === it.round ? `第 ${it.round} 轮` : `第 ${it.firstRound}→${it.round} 轮`, 'yt-pill'),
+        );
+        card.append(head, node('p', it.reason, 'yt-anchor-reason'));
+        grid.append(card);
+      });
+      itemSec.append(grid);
       box.append(itemSec);
     }
 
+    // 4. 线索与有效约定卡片 (Story-Journal Cards + 1-Click Resolve / Inline Edit / Add)
     const projection = C.projectForPrompt(mem, { recentEvents: 12, maxThreads: 24 });
     const activeIds = new Set(projection.threads.map(t => t.id));
-    const activeThreadsSec = section('当前开放线程与有效约定', `${projection.threads.length} 条生效中`);
-    activeThreadsSec.append(
-      projection.threads.length
-        ? readableTable(
-            ['类型', '标题', '已确认内容', '条件／待解', '进展'],
-            projection.threads.map(t => [t.kind, t.title, t.known || t.content, t.unknown || t.due || '—', t.status]),
-          )
-        : node('p', '暂无开放线程。', 'yt-muted'),
-    );
-    box.append(activeThreadsSec);
+    const activeThreadsSec = section('线索与有效约定', `${projection.threads.length} 条生效中`, 'flag');
+    const secHead = activeThreadsSec.querySelector('.yt-section-head');
+    secHead.append(miniButton('记一条', 'plus', () => {
+      inlineEditTarget = {
+        chatKey: view.chat.key,
+        kind: 'thread',
+        id: '',
+        isNew: true,
+        kindVal: '约定',
+        title: '',
+        content: '',
+        unknown: '',
+        status: '进行中',
+        state: 'open',
+      };
+      void refresh({ force: true });
+    }));
+
+    const renderInlineThreadForm = ed => {
+      const card = node('div', undefined, 'yt-journal-card yt-inline-editor');
+      const head = node('div', undefined, 'yt-edit-card-head yt-edit-thread-head');
+      const kSel = node('select', undefined, 'yt-select yt-edit-compact-select');
+      for (const k of C.KINDS) {
+        const opt = node('option', k);
+        opt.value = k;
+        if (k === ed.kindVal) opt.selected = true;
+        kSel.append(opt);
+      }
+      kSel.addEventListener('change', () => { ed.kindVal = kSel.value; });
+
+      const sSel = node('select', undefined, 'yt-select yt-edit-compact-select');
+      for (const [v, l] of [['open', '进行中'], ['blocked', '受阻'], ['dormant', '休眠'], ['resolved', '已结案'], ['dropped', '已作废']]) {
+        const opt = node('option', l);
+        opt.value = v;
+        if (v === ed.state) opt.selected = true;
+        sSel.append(opt);
+      }
+      sSel.addEventListener('change', () => { ed.state = sSel.value; });
+      head.append(kSel, sSel);
+
+      const fT = inputField('标题', ed.title);
+      fT.input.placeholder = '例如：雪夜赴约 / 书房密信下落';
+      fT.input.addEventListener('input', () => { ed.title = fT.input.value; });
+      const fC = inputField('已确认内容', ed.content, 'textarea');
+      fC.input.rows = 2;
+      fC.input.addEventListener('input', () => { ed.content = fC.input.value; });
+      const g = node('div', undefined, 'yt-edit-grid');
+      const fU = inputField('待解／条件（可选）', ed.unknown);
+      fU.input.addEventListener('input', () => { ed.unknown = fU.input.value; });
+      const fSt = inputField('进展简述', ed.status);
+      fSt.input.addEventListener('input', () => { ed.status = fSt.input.value; });
+      g.append(fU.wrap, fSt.wrap);
+
+      const row = node('div', undefined, 'yt-inline');
+      row.append(
+        button(ed.isNew ? '添加这条线索' : '保存修改', action(async () => {
+          if (!ed.title.trim() && !ed.content.trim()) throw new Error('请填写标题或内容。');
+          const nextThreads = C.clone(mem.threads || []);
+          if (ed.isNew) {
+            nextThreads.push({
+              id: `t-manual-${C.uid()}`,
+              kind: ed.kindVal,
+              at: `第 ${mem.through} 轮`,
+              people: '未指明',
+              title: ed.title.trim() || ed.content.trim().slice(0, 30),
+              content: ed.content.trim() || ed.title.trim(),
+              known: ed.content.trim() || ed.title.trim(),
+              unknown: ed.unknown.trim(),
+              due: '未说明',
+              status: ed.status.trim() || '进行中',
+              state: ed.state,
+              importance: ['resolved', 'dropped'].includes(ed.state) ? 'background' : 'active',
+              lastTouchedRound: mem.through,
+            });
+          } else {
+            const idx = nextThreads.findIndex(x => x.id === ed.id);
+            if (idx >= 0) {
+              nextThreads[idx] = {
+                ...nextThreads[idx],
+                kind: ed.kindVal,
+                title: ed.title.trim() || nextThreads[idx].title,
+                content: ed.content.trim() || nextThreads[idx].content,
+                known: ed.content.trim() || nextThreads[idx].known,
+                unknown: ed.unknown.trim(),
+                status: ed.status.trim() || nextThreads[idx].status,
+                state: ed.state,
+              };
+            }
+          }
+          await applyQuickEdit(view, { threads: nextThreads }, ed.isNew ? '已新增线索并同步世界书（0 请求）' : '线索已更新（0 请求）');
+        }), true, 'check'),
+        button('取消', () => { inlineEditTarget = null; void refresh({ force: true }); }),
+      );
+      card.append(head, fT.wrap, fC.wrap, g, row);
+      return card;
+    };
+
+    if (inlineEditTarget?.kind === 'thread' && inlineEditTarget.isNew) {
+      activeThreadsSec.append(renderInlineThreadForm(inlineEditTarget));
+    }
+
+    if (projection.threads.length) {
+      const tList = node('div', undefined, 'yt-thread-list');
+      projection.threads.forEach(t => {
+        if (inlineEditTarget?.kind === 'thread' && !inlineEditTarget.isNew && inlineEditTarget.id === t.id) {
+          tList.append(renderInlineThreadForm(inlineEditTarget));
+          return;
+        }
+        const card = node('div', undefined, 'yt-journal-card yt-thread-card');
+        const head = node('div', undefined, 'yt-card-head');
+        const left = node('div', undefined, 'yt-card-title');
+        left.append(
+          node('span', t.kind, 'yt-kind-pill'),
+          node('strong', t.title || t.content.slice(0, 32)),
+          node('span', t.status || '进行中', 'yt-muted yt-thread-status'),
+        );
+        const right = node('div', undefined, 'yt-card-actions');
+        right.append(
+          miniButton('结案', 'check', action(async () => {
+            const nextThreads = C.clone(mem.threads || []).map(x =>
+              x.id === t.id ? { ...x, state: 'resolved', importance: 'background', status: '已手动结案' } : x,
+            );
+            await applyQuickEdit(view, { threads: nextThreads }, `已结案「${t.title || t.kind}」（释放 Token）`);
+          }), { title: '标为已结案，不再占用提示词 Token' }),
+          miniButton('', 'edit', () => {
+            inlineEditTarget = {
+              chatKey: view.chat.key,
+              kind: 'thread',
+              id: t.id,
+              isNew: false,
+              kindVal: t.kind,
+              title: t.title || '',
+              content: t.known || t.content || '',
+              unknown: t.unknown || (t.due && !['未说明', '未明'].includes(t.due) ? t.due : ''),
+              status: t.status || '',
+              state: t.state || 'open',
+            };
+            void refresh({ force: true });
+          }, { title: '编辑此条' }),
+          miniButton('', 'trash', action(async () => {
+            const nextThreads = C.clone(mem.threads || []).filter(x => x.id !== t.id);
+            await applyQuickEdit(view, { threads: nextThreads, removedThreadIds: [t.id] }, `已删除「${t.title || t.kind}」`);
+          }), { title: '彻底删除此条', danger: true }),
+        );
+        head.append(left, right);
+        card.append(head, node('p', t.known || t.content, 'yt-thread-body'));
+        const extraLine = t.unknown || (t.due && !['未说明', '未明'].includes(t.due) ? t.due : '');
+        if (extraLine) {
+          card.append(node('p', `待解／条件：${extraLine}`, 'yt-thread-sub'));
+        }
+        tList.append(card);
+      });
+      activeThreadsSec.append(tList);
+    } else if (!(inlineEditTarget?.kind === 'thread' && inlineEditTarget.isNew)) {
+      activeThreadsSec.append(node('p', '当前没有未结案的线索或约定。', 'yt-muted'));
+    }
 
     const archivedThreads = mem.threads.filter(t => !activeIds.has(t.id));
     if (archivedThreads.length) {
       const details = node('details', undefined, 'yt-memory-advanced');
-      details.append(node('summary', `已结案或归档事项（${archivedThreads.length} 条 · 不占提示词空间）`));
-      details.append(readableTable(
-        ['记录时间', '类型', '标题', '结案状态'],
-        archivedThreads.map(t => [t.at, t.kind, t.title || t.content, t.status]),
-      ));
-      box.append(details);
+      details.append(node('summary', `已结案／归档事项（${archivedThreads.length} 条 · 不占 Token）`));
+      const aList = node('div', undefined, 'yt-thread-list yt-thread-archived');
+      archivedThreads.forEach(t => {
+        const card = node('div', undefined, 'yt-journal-card yt-thread-card is-closed');
+        const head = node('div', undefined, 'yt-card-head');
+        const left = node('div', undefined, 'yt-card-title');
+        left.append(node('span', t.kind, 'yt-kind-pill'), node('strong', t.title || t.content.slice(0, 32)), node('span', t.status || '已结案', 'yt-muted'));
+        const right = node('div', undefined, 'yt-card-actions');
+        right.append(
+          miniButton('重开', 'rotateCcw', action(async () => {
+            const nextThreads = C.clone(mem.threads || []).map(x =>
+              x.id === t.id ? { ...x, state: 'open', importance: 'active', status: '进行中' } : x,
+            );
+            await applyQuickEdit(view, { threads: nextThreads }, `已重新激活「${t.title || t.kind}」`);
+          })),
+          miniButton('', 'trash', action(async () => {
+            const nextThreads = C.clone(mem.threads || []).filter(x => x.id !== t.id);
+            await applyQuickEdit(view, { threads: nextThreads, removedThreadIds: [t.id] }, `已清理归档项「${t.title || t.kind}」`);
+          }), { title: '删除', danger: true }),
+        );
+        head.append(left, right);
+        card.append(head);
+        aList.append(card);
+      });
+      details.append(aList);
+      activeThreadsSec.append(details);
     }
+    box.append(activeThreadsSec);
 
-    const ledger = section('逐轮事件全表', `共 ${mem.events.length} 轮完整底档`);
-    const rows = allRows ? mem.events : mem.events.slice(-12);
-    if (mem.events.length > 12) {
-      ledger.append(button(
-        allRows ? '收起为最近 12 轮' : `展开全部 ${mem.events.length} 轮`,
+    // 5. 逐轮事件脉络 (Story Timeline Stream + Single-Round Inline Edit)
+    const ledger = section('逐轮事件脉络', `共 ${mem.events.length} 轮完整底档`, 'clock');
+    if (mem.events.length > 10) {
+      ledger.querySelector('.yt-section-head').append(miniButton(
+        allRows ? '仅看最近 10 轮' : `展开全部 ${mem.events.length} 轮`,
+        '',
         action(async () => { allRows = !allRows; await refresh({ force: true }); }),
       ));
     }
-    ledger.append(readableTable(
-      ['轮次', '时间', '地点', '因果经过', '信物／暗线后果'],
-      rows.map(r => [
-        r.round,
-        r.time,
-        r.place,
-        r.description || r.action || '—',
-        [r.item ? `${r.item.name}（${r.item.reason}）` : '', ...(r.consequences || [])].filter(Boolean).join('；') || '—',
-      ]),
-    ));
+    const rows = allRows ? mem.events : mem.events.slice(-10);
+    const timeline = node('div', undefined, 'yt-timeline');
+    for (const r of rows) {
+      const item = node('div', undefined, 'yt-journal-card yt-timeline-item');
+      if (inlineEditTarget?.kind === 'event' && inlineEditTarget.round === r.round) {
+        const ed = inlineEditTarget;
+        const g = node('div', undefined, 'yt-edit-grid');
+        const fT = inputField('时间', ed.time);
+        fT.input.addEventListener('input', () => { ed.time = fT.input.value; });
+        const fP = inputField('地点', ed.place);
+        fP.input.addEventListener('input', () => { ed.place = fP.input.value; });
+        g.append(fT.wrap, fP.wrap);
+        const fD = inputField(`第 ${r.round} 轮因果经过`, ed.description, 'textarea');
+        fD.input.rows = 3;
+        fD.input.addEventListener('input', () => { ed.description = fD.input.value; });
+        const ig = node('div', undefined, 'yt-edit-grid');
+        const fIN = inputField('信物名称（留空清除）', ed.itemName);
+        fIN.input.addEventListener('input', () => { ed.itemName = fIN.input.value; });
+        const fIR = inputField('信物状态', ed.itemReason);
+        fIR.input.addEventListener('input', () => { ed.itemReason = fIR.input.value; });
+        ig.append(fIN.wrap, fIR.wrap);
+        const fC = inputField('暗线后果（每行一条）', ed.consequencesText, 'textarea');
+        fC.input.rows = 2;
+        fC.input.addEventListener('input', () => { ed.consequencesText = fC.input.value; });
+        const row = node('div', undefined, 'yt-inline');
+        row.append(
+          button('保存本轮', action(async () => {
+            const itemObj = ed.itemName.trim() ? { name: ed.itemName.trim(), reason: ed.itemReason.trim() || '关键物品／归属状态' } : null;
+            const consequences = ed.consequencesText.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+            await applyQuickEdit(view, {
+              events: [{ round: r.round, time: ed.time, place: ed.place, description: ed.description, item: itemObj, consequences }],
+            }, `第 ${r.round} 轮记录已更新（0 请求）`);
+          }), true, 'check'),
+          miniButton('删去本轮', 'trash', action(async () => {
+            await applyQuickEdit(view, { removedEventRounds: [r.round] }, `已移除第 ${r.round} 轮冗余记录`);
+          }), { danger: true }),
+          button('取消', () => { inlineEditTarget = null; void refresh({ force: true }); }),
+        );
+        item.append(g, fD.wrap, ig, fC.wrap, row);
+      } else {
+        const head = node('div', undefined, 'yt-card-head');
+        const meta = node('div', undefined, 'yt-card-title');
+        meta.append(
+          node('span', `#${r.round}`, 'yt-round-badge'),
+          node('span', [r.time && r.time !== '未明' ? r.time : '', r.place && r.place !== '未明' ? r.place : ''].filter(Boolean).join(' · ') || '剧情记录', 'yt-muted'),
+        );
+        head.append(meta, miniButton('', 'edit', () => {
+          inlineEditTarget = {
+            chatKey: view.chat.key,
+            kind: 'event',
+            round: r.round,
+            time: r.time || '',
+            place: r.place || '',
+            description: r.description || '',
+            itemName: r.item?.name || '',
+            itemReason: r.item?.reason || '',
+            consequencesText: (r.consequences || []).join('\n'),
+          };
+          void refresh({ force: true });
+        }, { title: `编辑第 ${r.round} 轮` }));
+        item.append(head, node('p', r.description || r.action || '—', 'yt-timeline-desc'));
+        if (r.item?.name || r.consequences?.length) {
+          const tags = node('div', undefined, 'yt-timeline-tags');
+          if (r.item?.name) tags.append(node('span', `信物：${r.item.name}（${r.item.reason}）`, 'yt-pill'));
+          (r.consequences || []).forEach(c => tags.append(node('span', `暗线：${c}`, 'yt-pill')));
+          item.append(tags);
+        }
+      }
+      timeline.append(item);
+    }
+    ledger.append(timeline);
     box.append(ledger);
   }
 
+  // ==================== TAB 3: 记忆助手 (AI 对话式记忆编辑 + 预览确认 + 问答 + 超长篇工具) ====================
   function renderAssistant(box, view) {
-    const intro = section('分卷精修与超长篇浓缩', '原始逐轮事件永久保留');
     if (!view) {
-      intro.append(node('p', '请先打开一个角色聊天后再使用记忆助手。', 'yt-empty'));
-      box.append(intro);
+      const empty = section('AI 记忆编辑助手', '请先打开单角色聊天', 'sparkle');
+      empty.append(node('p', '请先打开一个单角色聊天后再使用记忆助手。', 'yt-empty'));
+      box.append(empty);
       return;
     }
-    const estimate = memoryEstimate(view), cfg = config();
-    intro.append(node('p', `当前注入记忆约 ${estimate.toLocaleString()} Token（估算）。日常 300 轮以内由自动分卷锁定机制直接保障零丢记忆，无需手动压缩；若是从旧版继承的存档或超 500 轮长篇，可按需使用下方工具。`, 'yt-muted'));
-    if (view.memory.compact) {
-      intro.append(node('p', '当前正在使用合卷浓缩视图，可随时点击“撤销浓缩”恢复原分卷。', 'yt-notice'));
+
+    if (revisionProposal && revisionProposal.chatKey !== view.chat.key) {
+      revisionProposal = null;
     }
 
+    const estimate = memoryEstimate(view), cfg = config();
+    const busy = revisionRunning || assistantRunning || migrationRunning;
+
+    // 1. Primary: Conversational AI Memory Editor (with Diff Preview + 1-Click Apply + Vault Undo)
+    const editSec = section('AI 记忆编辑助手', '一句话说要求 · 先预览再确认 · 随时可恢复保险箱', 'sparkle');
+    const chips = node('div', undefined, 'yt-quick-chips');
+    const EXAMPLES = [
+      ['压低 Token 精简前文', '帮我精简前文分卷里的日常过渡，压低 Token 占用，但完整保留关键信物、转折和知情差'],
+      ['批量结案旧线索', '检查当前所有开放线索和任务，把已经完成或翻篇的标为已结案'],
+      ['修正某轮误记', '把第 轮的记录修改一下：'],
+      ['添加置顶铁律', '新增一条置顶铁律：'],
+    ];
+    const instrField = inputField('你想怎么调整当前记忆？', revisionInstructionDraft, 'textarea');
+    instrField.input.rows = 3;
+    instrField.input.placeholder = '例如：把第 12 轮吵架改轻一点，只是拌嘴没决裂；把翡翠镯子的线索标为已归还；再加一条置顶铁律「主角对花生过敏」。';
+    instrField.input.addEventListener('input', () => { revisionInstructionDraft = instrField.input.value; });
+
+    EXAMPLES.forEach(([label, tpl]) => {
+      const chip = node('button', label, 'yt-chip-btn');
+      chip.type = 'button';
+      chip.addEventListener('click', () => {
+        revisionInstructionDraft = tpl;
+        instrField.input.value = tpl;
+        instrField.input.focus();
+      });
+      chips.append(chip);
+    });
+
+    const genActions = node('div', undefined, 'yt-inline');
+    const genBtn = button(revisionRunning ? '正在拟定方案…' : '生成修改方案 · 1 次请求', action(async () => {
+      await requestRevisionProposal(view, instrField.input.value);
+      await refresh({ force: true });
+    }), true, 'sparkle');
+    genBtn.disabled = busy || !view.state.enabled;
+    genActions.append(genBtn);
+    if (!view.state.enabled) {
+      genActions.append(node('span', '请先在「当前总览」开启本聊天记忆', 'yt-muted'));
+    }
+
+    editSec.append(chips, instrField.wrap, genActions);
+
+    // Visual Diff Preview Card
+    if (revisionProposal) {
+      const prop = revisionProposal;
+      const diffCard = node('div', undefined, 'yt-diff-card');
+      const replyBox = node('div', undefined, 'yt-diff-reply');
+      replyBox.append(svgIcon('sparkle', 14), node('span', prop.reply));
+      diffCard.append(replyBox);
+
+      if (!prop.changes.length) {
+        const emptyRow = node('div', undefined, 'yt-inline');
+        emptyRow.append(
+          node('span', '本次未产生需要写入的档案改动。', 'yt-muted'),
+          miniButton('收起', 'x', () => { revisionProposal = null; void refresh({ force: true }); }),
+        );
+        diffCard.append(emptyRow);
+      } else {
+        const OP_LABELS = { add: '新增', update: '修改', resolve: '结案', delete: '删除' };
+        const diffList = node('div', undefined, 'yt-diff-list');
+
+        const applyBtn = button('确认应用', action(async () => {
+          if (!prop.selectedIds.size) return;
+          const beforeTokens = memoryEstimate(view);
+          const current = await storage.load(view.chat);
+          if (!await consentFor(view.chat, current)) return;
+          const res = await engine.applyRevisionProposal(prop, [...prop.selectedIds]);
+          revisionProposal = null;
+          revisionInstructionDraft = '';
+          if (!res.changed) {
+            report('所选改动与现有档案一致，未产生变更。', 'info');
+            await refresh({ force: true });
+            return;
+          }
+          const afterView = await getView();
+          const afterTokens = afterView ? memoryEstimate(afterView) : 0;
+          const savedDiff = beforeTokens - afterTokens;
+          const diffNote = savedDiff > 0 ? `，节省 ${savedDiff.toLocaleString()} Token` : '';
+          const msg = `已应用 ${res.appliedCount} 项修订并同步世界书（0 额外请求${diffNote}；修改前版本已存保险箱）。`;
+          report(msg, 'success');
+          host.toast(msg, 'success');
+          await refresh({ force: true });
+        }), true, 'check');
+        const applyLabelSpan = applyBtn.querySelector('span:not(.yt-ico)');
+
+        const syncApplyLabel = () => {
+          const count = prop.selectedIds.size;
+          applyBtn.disabled = count === 0;
+          if (applyLabelSpan) applyLabelSpan.textContent = `确认应用已选改动（${count} / ${prop.changes.length} 项 · 0 额外请求）`;
+        };
+        syncApplyLabel();
+
+        for (const ch of prop.changes) {
+          const row = node('div', undefined, 'yt-diff-item');
+          const head = node('label', undefined, 'yt-diff-item-head');
+          const cb = node('input');
+          cb.type = 'checkbox';
+          cb.checked = prop.selectedIds.has(ch.changeId);
+          cb.addEventListener('change', () => {
+            if (cb.checked) prop.selectedIds.add(ch.changeId);
+            else prop.selectedIds.delete(ch.changeId);
+            row.classList.toggle('is-muted', !cb.checked);
+            syncApplyLabel();
+          });
+          const opBadge = node('span', OP_LABELS[ch.op] || '修改', 'yt-diff-op');
+          opBadge.dataset.op = ch.op;
+          head.append(cb, opBadge, node('strong', ch.label));
+          row.append(head);
+
+          const body = node('div', undefined, 'yt-diff-body');
+          if (ch.before) {
+            const delLine = node('div', undefined, 'yt-diff-line is-del');
+            delLine.append(node('span', '−', 'yt-diff-sign'), node('span', ch.before));
+            body.append(delLine);
+          }
+          if (ch.after) {
+            const addLine = node('div', undefined, 'yt-diff-line is-add');
+            addLine.append(node('span', '+', 'yt-diff-sign'), node('span', ch.after));
+            body.append(addLine);
+          }
+          row.append(body);
+          diffList.append(row);
+        }
+
+        const footer = node('div', undefined, 'yt-inline yt-diff-actions');
+        footer.append(
+          applyBtn,
+          button('放弃方案', () => {
+            revisionProposal = null;
+            report('已放弃修改方案，档案未改动。', 'info');
+            void refresh({ force: true });
+          }, false, 'x'),
+        );
+        diffCard.append(diffList, footer);
+      }
+      editSec.append(diffCard);
+    }
+    box.append(editSec);
+
+    // 2. Archive Q&A (Read-only)
+    const help = section('档案问答', '仅作答，不改动聊天与世界书', 'book');
+    const question = inputField('向助手提问关于当前故事的问题', '', 'textarea');
+    question.input.rows = 2;
+    question.input.placeholder = '例如：前文还有哪些伏笔没回收？或者：某某现在知不知道那封密信？';
+    const askBtn = button(assistantRunning ? '正在查阅…' : '发送提问 · 1 次请求', action(async () => {
+      const context = view ? C.renderMemory({ ...view.memory, compact: null }, false, 'off').slice(0, 30000) : '';
+      await askAssistant(question.input.value, context);
+      await refresh({ force: true });
+    }), false, 'arrowRight');
+    askBtn.disabled = busy;
+    help.append(question.wrap, askBtn);
+    if (assistantAnswer) help.append(node('div', assistantAnswer, 'yt-memory-prose yt-assistant-answer'));
+    box.append(help);
+
+    // 3. Foldable Long-Story Maintenance Tools (90/9/1 progressive disclosure)
+    const longTools = node('details', undefined, 'yt-memory-advanced');
+    if (view.memory.compact || estimate >= cfg.assistantWarnTokens) longTools.open = true;
+    longTools.append(node('summary', `超长篇合卷浓缩与旧档维护（当前约 ${estimate.toLocaleString()} Token）`));
+    longTools.append(node('p', '日常 300 轮以内由自动分卷锁定直接防丢记忆，无需手动压缩；仅在旧版迁移或超长篇体量偏大时按需使用。', 'yt-muted'));
+    if (view.memory.compact) {
+      longTools.append(node('p', '当前正在使用合卷浓缩视图，随时可撤销恢复原始分卷。', 'yt-notice'));
+    }
     const actions = node('div', undefined, 'yt-inline');
-    const slimBtn = button('分卷精修旧存档＋清理旧线程 · 1 次请求', action(async () => {
+    const toolBusy = busy || !view.state.enabled || !view.memory.through;
+    const slimBtn = button('分卷精修旧存档＋结案旧线程 · 1 请求', action(async () => {
       await runOneClickArchiveSlimming();
       await refresh({ force: true });
-    }), true);
-    const mergeBtn = button('超长篇早期分卷合编 · 1 次请求', action(async () => {
+    }));
+    slimBtn.disabled = toolBusy;
+    const mergeBtn = button('超长篇早期分卷合编 · 1 请求', action(async () => {
       if (!await ui.confirm('将当前全卷浓缩为高密度合卷视图？原始分卷与逐轮事件不会删除，随时可撤销。', { title: '确认合卷浓缩', confirmLabel: '开始合编' })) return;
       await runAssistantCompression(2);
       await refresh({ force: true });
     }));
-    const busy = assistantRunning || migrationRunning || !view.state.enabled || !view.memory.through;
-    slimBtn.disabled = busy;
-    mergeBtn.disabled = busy;
-    actions.append(slimBtn, mergeBtn);
+    mergeBtn.disabled = toolBusy;
+    const refreshFmtBtn = button('刷新世界书排版 · 0 请求', action(async () => {
+      await refreshWorldbookFormatOnly();
+      await refresh({ force: true });
+    }));
+    refreshFmtBtn.disabled = !view.state.enabled || !!engine.running || (!view.memory.through && !view.memory.pinnedFacts?.length);
+    actions.append(slimBtn, mergeBtn, refreshFmtBtn);
     if (view.memory.compact) {
       actions.append(button('撤销浓缩', action(async () => {
         await clearAssistantCompression();
         await refresh({ force: true });
-      })));
+      }), false, 'rotateCcw'));
     }
-    intro.append(actions);
-    box.append(intro);
-
-    const help = section('询问记忆助手', '仅作答，不改动聊天与世界书');
-    const question = inputField('输入你的疑问', '', 'textarea');
-    question.input.rows = 3;
-    question.input.placeholder = '例如：检查一下前文有哪些还没解开的线索？或者：如何搭配轻量模型最稳？';
-    help.append(question.wrap);
-    const ask = button('发送提问 · 1 次请求', action(async () => {
-      const context = view ? C.renderMemory({ ...view.memory, compact: null }, false, 'off').slice(0, 30000) : '';
-      await askAssistant(question.input.value, context);
-      await refresh({ force: true });
-    }));
-    ask.disabled = assistantRunning;
-    help.append(ask);
-    if (assistantAnswer) help.append(node('div', assistantAnswer, 'yt-memory-prose yt-assistant-answer'));
-    box.append(help);
+    longTools.append(actions);
+    box.append(longTools);
   }
 
+  // ==================== TAB 4: 整理配置 (连接测活 + 三档节奏预设 + 渐进折叠) ====================
   function renderSettings(box) {
     const current = { ...config(), ...(draftSettings || {}) };
     const stMate = getStMateHandle();
     const auxInfo = stMate?.inspectAuxChannel?.() || null;
 
-    const connSec = section('记忆整理模型连接', '推荐轻量快速模型（如 Flash / DeepSeek / Haiku）');
+    // 1. Model Connection & One-Click Connection Test
+    const connSec = section('记忆模型连接', '推荐轻量快速模型（Flash / DeepSeek / Haiku）', 'plug');
     const modeWrap = node('label', undefined, 'yt-field');
     modeWrap.append(node('span', '连接通道', 'yt-field-label'));
     const modeSelect = node('select', undefined, 'yt-select');
     const modeOptions = [
-      ['st_mate_aux', stMate ? '跟随 ST伴侣「副 API 通道」（推荐轻量模型）' : '跟随 ST伴侣「副 API 通道」（未安装时自动回退主 API）'],
+      ['st_mate_aux', stMate ? '跟随 SillyTavern 伴侣「副 API 通道」（推荐轻量模型）' : '跟随 SillyTavern 伴侣「副 API 通道」（未安装时自动回退主 API）'],
       ['main', '跟随酒馆主 API（支持同站指定轻量模型）'],
       ['custom', '独立自定义 API（OpenAI 兼容接口）'],
     ];
@@ -1282,25 +2173,25 @@ export async function createMemory({ host, store, ui }) {
     modeWrap.append(modeSelect);
     connSec.append(modeWrap);
 
-    // 1) ST-Mate Aux panel
+    // 1a) SillyTavern 伴侣 Aux panel
     const auxBox = node('div', undefined, 'yt-subpanel');
     auxBox.hidden = modeSelect.value !== 'st_mate_aux';
     if (stMate && auxInfo) {
       const auxRow = node('div', undefined, 'yt-inline');
       auxRow.append(node('span', `当前通道：${auxInfo.detailLabel || auxInfo.badgeLabel}`, 'yt-muted'));
       if (typeof stMate.open === 'function') {
-        auxRow.append(button('打开伴侣 API 工作台选模', () => {
+        auxRow.append(miniButton('打开伴侣 API 工作台选模', 'arrowRight', () => {
           document.getElementById('yt-memory-dialog')?.close?.();
           stMate.open('api-dock');
         }));
       }
       auxBox.append(auxRow);
     } else {
-      auxBox.append(node('p', '当前未检测到运行中的 ST伴侣（朋友单独安装时将自动回退跟随酒馆主 API）。', 'yt-muted'));
+      auxBox.append(node('p', '当前未检测到运行中的 SillyTavern 伴侣（单独安装时将自动回退跟随酒馆主 API）。', 'yt-muted'));
     }
     connSec.append(auxBox);
 
-    // 2) Follow Main API panel (+ optional same-station lightweight model override!)
+    // 1b) Main API panel
     const mainBox = node('div', undefined, 'yt-subpanel');
     mainBox.hidden = modeSelect.value !== 'main';
     try {
@@ -1309,8 +2200,8 @@ export async function createMemory({ host, store, ui }) {
     } catch (error) {
       mainBox.append(node('p', error.message, 'yt-notice'));
     }
-    const overrideField = inputField('同站指定记忆轻量模型（可选，留空则使用当前主模型）', current.mainModelOverride || '', 'text');
-    overrideField.input.placeholder = '可手填或从右侧候选点选同站轻量模型，零额外配密钥';
+    const overrideField = inputField('同站指定记忆轻量模型（可选，留空沿用主模型）', current.mainModelOverride || '', 'text');
+    overrideField.input.placeholder = '可点选或手填同站轻量模型，无需另填密钥';
     const hostModels = MainAPI.availableHostModels(host.context());
     if (hostModels.length) {
       const listId = 'yt-mem-host-models';
@@ -1326,7 +2217,7 @@ export async function createMemory({ host, store, ui }) {
     mainBox.append(overrideField.wrap);
     connSec.append(mainBox);
 
-    // 3) Custom API panel (+ one-click fetch model list!)
+    // 1c) Custom API panel
     const customBox = node('div', undefined, 'yt-subpanel');
     customBox.hidden = modeSelect.value !== 'custom';
     const controls = { mainModelOverride: overrideField.input };
@@ -1350,7 +2241,7 @@ export async function createMemory({ host, store, ui }) {
     const modelInput = node('input', undefined, 'yt-input');
     modelInput.type = 'text';
     modelInput.value = current.model ?? '';
-    modelInput.placeholder = '点右侧“拉取模型”选择，或直接输入模型 ID';
+    modelInput.placeholder = '点右侧「拉取模型」或手填模型 ID';
     modelInput.addEventListener('input', () => { draftSettings = { ...(draftSettings || {}), model: modelInput.value }; });
     controls.model = modelInput;
 
@@ -1363,13 +2254,13 @@ export async function createMemory({ host, store, ui }) {
         const models = await api.fetchCustomModels(urlField.input.value, keyField.input.value.trim());
         pulledCustomModels = models;
         if (!models.length) {
-          report('连接成功，但服务商未返回公开模型列表，请直接手填模型 ID 后点下方“保存配置”。');
+          report('连接成功，但服务商未返回公开模型列表，请直接手填模型 ID 后点下方「保存配置」。');
         } else {
           if (!modelInput.value.trim()) {
             modelInput.value = models[0];
             draftSettings = { ...(draftSettings || {}), model: models[0] };
           }
-          report(`已获取 ${models.length} 个可用模型，选好模型后请点下方“保存配置”。`, 'success');
+          report(`已获取 ${models.length} 个可用模型，选好后可点「测试连接」或「保存配置」。`, 'success');
         }
       } finally {
         pullingModels = false;
@@ -1397,26 +2288,129 @@ export async function createMemory({ host, store, ui }) {
       });
       modelWrap.append(quickSelect);
     }
-
     customBox.append(urlField.wrap, keyField.wrap, modelWrap);
     connSec.append(customBox);
 
     modeSelect.addEventListener('change', () => {
       draftSettings = { ...(draftSettings || {}), apiMode: modeSelect.value };
+      connectionTestResult = null;
       auxBox.hidden = modeSelect.value !== 'st_mate_aux';
       mainBox.hidden = modeSelect.value !== 'main';
       customBox.hidden = modeSelect.value !== 'custom';
+      const oldResult = connSec.querySelector('.yt-test-result');
+      if (oldResult) oldResult.remove();
     });
 
-    // Cadence & Long-Horizon Chapter Archiving
-    const cadenceSec = section('自动整理与长线分卷', '300+ 轮防丢记忆核心参数');
+    // One-Click Connection Test Row
+    const testRow = node('div', undefined, 'yt-inline yt-test-bar');
+    const testBtn = button(testingConnection ? '测试连接中…' : '一键测试连接', action(async () => {
+      if (testingConnection) return;
+      testingConnection = true;
+      draftSettings = {
+        ...(draftSettings || {}),
+        apiMode: modeSelect.value,
+        mainModelOverride: overrideField.input.value.trim(),
+        apiUrl: urlField.input.value.trim(),
+        model: modelInput.value.trim(),
+      };
+      draftApiKey = keyField.input.value;
+      const previewCfg = {
+        ...config(),
+        ...draftSettings,
+        extraBody: controls.extraBody?.value?.trim() || config().extraBody,
+      };
+      try {
+        connectionTestResult = await api.testConnection(
+          previewCfg,
+          previewCfg.apiMode === 'custom' ? keyField.input.value.trim() : undefined,
+        );
+        report(
+          connectionTestResult.ok
+            ? `连接测试通过（${connectionTestResult.latencyMs} ms · ${connectionTestResult.model}）。记得点「保存配置」使新填项持久化。`
+            : `连接测试未通过：${connectionTestResult.errorMessage}`,
+          connectionTestResult.ok ? 'success' : 'error',
+        );
+      } finally {
+        testingConnection = false;
+      }
+      await refresh({ force: true });
+    }), false, 'plug');
+    testBtn.disabled = testingConnection;
+    testRow.append(testBtn, node('span', '直接验证上方填写的接口、密钥与模型（无需先保存）', 'yt-muted'));
+    connSec.append(testRow);
+
+    if (connectionTestResult) {
+      const r = connectionTestResult;
+      const resBox = node('div', undefined, `yt-test-result ${r.ok ? 'is-ok' : 'is-err'}`);
+      const resHead = node('div', undefined, 'yt-test-result-head');
+      resHead.append(
+        svgIcon(r.ok ? 'check' : 'x', 14),
+        node('strong', r.ok
+          ? `连接正常 · ${r.latencyMs} ms · ${r.channelLabel}（${r.model}）`
+          : `连接未通过 · ${r.channelLabel}${r.model ? `（${r.model}）` : ''}`),
+      );
+      resBox.append(resHead);
+      if (r.ok) {
+        resBox.append(node('p', `模型已响应${r.replyPreview ? `（“${r.replyPreview}”）` : ''}。如刚修改过地址/密钥，请点击下方「保存配置」。`, 'yt-muted'));
+      } else {
+        resBox.append(
+          node('p', `原始报错：${r.errorMessage}`, 'yt-test-err-msg'),
+          node('p', `排查建议：${r.hint}`, 'yt-test-err-hint'),
+        );
+      }
+      connSec.append(resBox);
+    }
+
+    // 2. Cadence Presets + Foldable Numeric Fine-Tuning
+    const cadenceSec = section('整理节奏与上下文窗口', '点选一档即可，无需记参数', 'sliders');
     const autoEnable = toggle('新聊天默认启用记忆（与角色世界书自动共存）', current.autoEnableNewChats !== false, () => {
       draftSettings = { ...(draftSettings || {}), autoEnableNewChats: autoEnable.input.checked };
     });
     controls.autoEnableNewChats = autoEnable.input;
     cadenceSec.append(autoEnable.wrap);
 
-    const primaryKeys = ['frequency', 'batchSize', 'chapterSpan', 'historyRounds'];
+    const activePresetId = detectCadencePreset(current);
+    const presetGrid = node('div', undefined, 'yt-preset-grid');
+    const presetButtons = new Map();
+
+    const summaryLine = node('p', '', 'yt-muted yt-cadence-summary');
+    const syncCadenceVisuals = () => {
+      const snap = {
+        frequency: Number(controls.frequency?.value ?? current.frequency),
+        historyRounds: Number(controls.historyRounds?.value ?? current.historyRounds),
+        chapterSpan: Number(controls.chapterSpan?.value ?? current.chapterSpan),
+        depth: Number(controls.depth?.value ?? current.depth),
+      };
+      const matched = detectCadencePreset(snap);
+      for (const [id, btn] of presetButtons.entries()) {
+        btn.classList.toggle('is-active', id === matched);
+        btn.setAttribute('aria-pressed', String(id === matched));
+      }
+      summaryLine.textContent = `当前方案：每 ${snap.frequency} 轮自动整理 · 保留最近 ${snap.historyRounds} 轮原文 · 每满 ${snap.chapterSpan} 轮封存一卷${matched === 'custom' ? '（自定义数字）' : ''}`;
+    };
+
+    for (const preset of CADENCE_PRESETS) {
+      const cardBtn = node('button', undefined, `yt-preset-card${preset.id === activePresetId ? ' is-active' : ''}`);
+      cardBtn.type = 'button';
+      cardBtn.setAttribute('aria-pressed', String(preset.id === activePresetId));
+      cardBtn.append(
+        node('strong', preset.label, 'yt-preset-title'),
+        node('span', preset.tagline, 'yt-preset-tag'),
+        node('span', preset.desc, 'yt-preset-desc'),
+      );
+      cardBtn.addEventListener('click', () => {
+        draftSettings = { ...(draftSettings || {}), ...preset.values };
+        for (const [k, v] of Object.entries(preset.values)) {
+          if (controls[k]) controls[k].value = String(v);
+        }
+        syncCadenceVisuals();
+      });
+      presetButtons.set(preset.id, cardBtn);
+      presetGrid.append(cardBtn);
+    }
+    cadenceSec.append(presetGrid, summaryLine);
+
+    const primaryKeys = ['frequency', 'historyRounds', 'batchSize', 'chapterSpan', 'depth'];
     const primaryGrid = node('div', undefined, 'yt-grid');
     const advancedGrid = node('div', undefined, 'yt-grid');
 
@@ -1426,10 +2420,18 @@ export async function createMemory({ host, store, ui }) {
       field.input.min = min;
       field.input.max = max;
       field.input.step = key === 'temperature' ? '0.05' : '1';
-      field.input.addEventListener('input', () => { draftSettings = { ...(draftSettings || {}), [key]: field.input.value }; });
+      field.input.addEventListener('input', () => {
+        draftSettings = { ...(draftSettings || {}), [key]: field.input.value };
+        if (primaryKeys.includes(key)) syncCadenceVisuals();
+      });
       (primaryKeys.includes(key) ? primaryGrid : advancedGrid).append(field.wrap);
     }
-    cadenceSec.append(primaryGrid);
+    syncCadenceVisuals();
+
+    const customNumDetails = node('details', undefined, 'yt-memory-advanced yt-sub-details');
+    if (activePresetId === 'custom') customNumDetails.open = true;
+    customNumDetails.append(node('summary', '自定义数字微调（整理间隔 / 保留原文 / 分卷跨度 / 深度）'), primaryGrid);
+    cadenceSec.append(customNumDetails);
 
     const saveBtn = button('保存配置', action(async () => {
       const next = {
@@ -1454,6 +2456,7 @@ export async function createMemory({ host, store, ui }) {
       draftSettings = null;
       draftPreset = null;
       draftApiKey = null;
+      autoErrorNotified.clear();
       const chat = capture();
       if (chat) {
         await engine.serial(async () => {
@@ -1467,11 +2470,11 @@ export async function createMemory({ host, store, ui }) {
         report('配置已保存并立即生效。', 'success');
       }
       await refresh({ force: true });
-    }), true);
+    }), true, 'check');
 
     box.append(connSec, cadenceSec, saveBtn);
 
-    // Folded Advanced Options + Prompt Preset
+    // 3. Folded Advanced Options + Prompt Preset
     const advanced = node('details', undefined, 'yt-memory-advanced');
     advanced.append(node('summary', '高级参数与整理规则模板'));
     const autoCompress = toggle('超过阈值后空闲时自动合卷压缩（默认关闭）', !!current.assistantAutoCompress, () => {
@@ -1492,10 +2495,10 @@ export async function createMemory({ host, store, ui }) {
     const presetActions = node('div', undefined, 'yt-inline');
     presetActions.append(
       button('恢复默认规则', action(async () => {
-        if (!await ui.confirm('恢复为砚台默认分卷整理规则？点击上方“保存配置”后生效。', { title: '恢复默认规则', confirmLabel: '恢复' })) return;
+        if (!await ui.confirm('恢复为砚台默认分卷整理规则？点击上方「保存配置」后生效。', { title: '恢复默认规则', confirmLabel: '恢复' })) return;
         draftPreset = DEFAULT_PRESET;
         presetField.input.value = DEFAULT_PRESET;
-        report('已载入默认规则，请点击“保存配置”生效。');
+        report('已载入默认规则，请点击「保存配置」生效。');
       })),
       button('导出规则', () => host.download('yantai-memory-preset.txt', presetField.input.value)),
       upload('导入规则', '.txt,.md,text/plain', async file => {
@@ -1504,14 +2507,14 @@ export async function createMemory({ host, store, ui }) {
         if (!text.trim()) throw new Error('规则文件为空。');
         draftPreset = text;
         presetField.input.value = text;
-        report('规则已载入，请点击“保存配置”生效。');
+        report('规则已载入，请点击「保存配置」生效。');
       }),
     );
 
     advanced.append(advancedGrid, autoCompress.wrap, extraField.wrap, presetField.wrap, presetActions);
     box.append(advanced);
 
-    // Folded Data Backup & Migration
+    // 4. Folded Data Backup & Migration
     const dataDetails = node('details', undefined, 'yt-memory-advanced');
     const currentChat = capture();
     const hasLegacy = Boolean(currentChat && storage.confirmed.get(currentChat.key)?.legacy);
@@ -1560,6 +2563,7 @@ export async function createMemory({ host, store, ui }) {
     box.append(dataDetails);
   }
 
+  // ==================== SHELL & LIFECYCLE ====================
   async function render(container) {
     target = container;
     const version = ++renderVersion;
@@ -1567,13 +2571,13 @@ export async function createMemory({ host, store, ui }) {
     const nav = node('div', undefined, 'yt-memory-tabs');
     nav.setAttribute('role', 'tablist');
     nav.setAttribute('aria-label', '叙事记忆');
-    for (const [key, label] of [
-      ['chat', '当前总览'],
-      ['records', '记忆档案'],
-      ['assistant', '记忆助手'],
-      ['settings', '整理配置'],
+    for (const [key, label, ico] of [
+      ['chat', '当前总览', 'compass'],
+      ['records', '记忆档案', 'book'],
+      ['assistant', '记忆助手', 'sparkle'],
+      ['settings', '整理配置', 'sliders'],
     ]) {
-      const tab = button(label, action(async () => { pane = key; await refresh({ force: true }); }));
+      const tab = button(label, action(async () => { pane = key; await refresh({ force: true }); }), false, ico);
       tab.setAttribute('role', 'tab');
       tab.setAttribute('aria-selected', String(pane === key));
       nav.append(tab);
@@ -1675,10 +2679,16 @@ export async function createMemory({ host, store, ui }) {
   cleanups.push(host.on('CHAT_CHANGED', () => {
     memoryDirty = true;
     assistantAnswer = '';
+    revisionProposal = null;
+    revisionInstructionDraft = '';
     historyPlan = null;
     renameOpenKey = '';
     renameDraft = '';
     recordEditDraft = null;
+    inlineEditTarget = null;
+    pinnedInputDraft = '';
+    editingPinId = '';
+    editingPinDraft = '';
     gate.cancelScheduled();
     generation = null;
     if (gate.paused()) { needsSyncAfterPause = true; return; }
@@ -1715,11 +2725,18 @@ export async function createMemory({ host, store, ui }) {
       host.toast(statusText, 'error');
       return;
     }
-    if (!loaded?.state.enabled || !C.materialize(loaded.state).through) return;
+    const curMem = loaded ? C.materialize(loaded.state) : null;
+    const hasPinned = Boolean(curMem?.pinnedFacts?.length);
+    if (!loaded?.state.enabled || (!curMem?.through && !hasPinned)) return;
     const found = text.includes(marker(current.key, loaded.state.revision)) && text.includes(marker(current.key, loaded.state.revision, true));
-    injectionText = found
-      ? `最近一次提示词校验：已携带前 ${C.materialize(loaded.state).through} 轮记忆。${historyWindowStatus(historyPlan)}`
-      : '最近一次提示词未检测到记忆块，请检查世界书预算或总上下文上限。';
+    if (found) {
+      const parts = [];
+      if (curMem.through > 0) parts.push(`前 ${curMem.through} 轮记忆`);
+      if (hasPinned) parts.push(`${curMem.pinnedFacts.length} 条置顶铁律`);
+      injectionText = `最近校验：已携带${parts.join('与')}。${historyWindowStatus(historyPlan)}`;
+    } else {
+      injectionText = '最近校验未检测到记忆块，请检查世界书预算或总上下文上限。';
+    }
     const display = target?.querySelector('.yt-memory-injection');
     if (display) display.textContent = injectionText;
   }));

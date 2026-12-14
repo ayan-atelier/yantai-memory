@@ -1,7 +1,8 @@
-/* 砚台 · 叙事记忆核心确定性引擎（v0.4.7 · 修复自定义 API 拉取模型时清空未保存密钥草稿） */
+/* 砚台 · 叙事记忆核心确定性引擎（v0.5.0 · 置顶铁律、AI 对话式修订预览与批次重整） */
 const JDMCore = (() => {
   'use strict';
-  const VERSION = '0.4.7';
+  const VERSION = '0.5.0';
+  const MAX_PINNED_FACTS = 24;
   const DEFAULT_CHAPTER_SPAN = 24;
   const DEFAULT_MAX_AUTO_TRIM = 3;
   const NON_STORY_TYPES = new Set([
@@ -124,6 +125,7 @@ const JDMCore = (() => {
       revision: '',
       enabled: false,
       history: [],
+      pinnedFacts: [],
       note: '',
       pausedByUser: false,
       lastError: '',
@@ -144,6 +146,7 @@ const JDMCore = (() => {
       summary: '',
       threads: [],
       scene: null,
+      pinnedFacts: [],
       suggestions: [],
       compact: null,
     };
@@ -153,6 +156,27 @@ const JDMCore = (() => {
   const stringList = (value, maxItems = 8, maxChars = 500) => Array.isArray(value)
     ? value.filter(item => typeof item === 'string' && item.trim()).slice(0, maxItems).map(item => item.trim().slice(0, maxChars))
     : [];
+
+  function normalizePinnedFacts(raw) {
+    if (!Array.isArray(raw)) return [];
+    const seenIds = new Set();
+    const out = [];
+    for (let i = 0; i < raw.length && out.length < MAX_PINNED_FACTS; i++) {
+      const entry = raw[i];
+      const text = typeof entry === 'string'
+        ? optionalString(entry, 400)
+        : (isObject(entry) ? optionalString(entry.text || entry.content, 400) : '');
+      if (!text) continue;
+      let id = isObject(entry) ? optionalString(entry.id, 120) : '';
+      if (!id || seenIds.has(id)) id = `pin-${hash(`${i}-${text}`).slice(0, 12)}-${out.length + 1}`;
+      seenIds.add(id);
+      const createdAt = isObject(entry) && typeof entry.createdAt === 'string' && entry.createdAt
+        ? entry.createdAt
+        : new Date().toISOString();
+      out.push({ id, text, createdAt });
+    }
+    return out;
+  }
 
   function requireString(value, field, max = 30000, empty = false) {
     if (typeof value !== 'string' || (!empty && !value.trim()) || value.length > max) {
@@ -346,6 +370,7 @@ const JDMCore = (() => {
     if (state.compact && Number.isInteger(state.compact.through) && state.compact.through > 0 && state.compact.through <= memory.through && state.compact.summary) {
       memory.compact = clone(state.compact);
     }
+    memory.pinnedFacts = normalizePinnedFacts(state?.pinnedFacts);
     return memory;
   }
 
@@ -704,6 +729,7 @@ const JDMCore = (() => {
       chapters: Array.isArray(memory?.chapters) ? clone(memory.chapters) : [],
       openChapter: memory?.openChapter ? clone(memory.openChapter) : null,
       scene: memory?.scene ? clone(memory.scene) : null,
+      pinnedFacts: normalizePinnedFacts(memory?.pinnedFacts),
       anchors,
       events: projectedEvents,
       threads: sortedThreads,
@@ -827,6 +853,7 @@ const JDMCore = (() => {
       through: prevThrough,
       history: clone(prevState.history),
       compact: prevState.compact ? clone(prevState.compact) : null,
+      pinnedFacts: normalizePinnedFacts(prevState?.pinnedFacts),
       at: new Date().toISOString(),
       reason: String(reason || '剧情回退前自动存档').slice(0, 120),
     };
@@ -921,6 +948,9 @@ const JDMCore = (() => {
       ...clone(state),
       history: clone(state.vault.history),
       compact: state.vault.compact ? clone(state.vault.compact) : null,
+      pinnedFacts: Array.isArray(state.vault.pinnedFacts)
+        ? normalizePinnedFacts(state.vault.pinnedFacts)
+        : normalizePinnedFacts(state.pinnedFacts),
       holdMismatch: false,
       pausedByUser: false,
       lastError: '',
@@ -931,6 +961,58 @@ const JDMCore = (() => {
       return reanchorState(candidate, rounds);
     }
     return { ...candidate, holdMismatch: true };
+  }
+
+  /**
+   * 玩家手写「置顶铁律 / 绝对不可忘」（0 次模型请求，独立于 AI 自动总结，永不被改写或冲掉）。
+   */
+  function updatePinnedFacts(state, rawFacts) {
+    if (!state || !isObject(state)) throw new Error('记忆状态无效，未保存置顶铁律。');
+    const prev = normalizePinnedFacts(state.pinnedFacts);
+    const next = normalizePinnedFacts(rawFacts);
+    const same = prev.length === next.length && prev.every((item, i) => item.id === next[i].id && item.text === next[i].text);
+    if (same) return { state, changed: false, memory: materialize(state) };
+    const nextState = { ...clone(state), pinnedFacts: next };
+    return { state: nextState, changed: true, memory: materialize(nextState) };
+  }
+
+  /**
+   * 回退最近一批已整理轮次（用于“重整最近一批”）：
+   * 回退前自动将完整现状存入保险箱（0 Token），绝不丢进度。
+   */
+  function rollbackLatestBatch(state) {
+    if (!state || !isObject(state) || !Array.isArray(state.history) || !state.history.length) {
+      throw new Error('当前还没有可重整的已整理批次。');
+    }
+    let lastRoundIdx = -1;
+    for (let i = state.history.length - 1; i >= 0; i--) {
+      if (Array.isArray(state.history[i]?.sources) && state.history[i].sources.length > 0) {
+        lastRoundIdx = i;
+        break;
+      }
+    }
+    if (lastRoundIdx < 0) {
+      throw new Error('当前还没有可重整的已整理批次。');
+    }
+    const oldThrough = materialize(state).through;
+    const vault = captureVault(state.vault, state, `重整最近一批前备份（共 ${oldThrough} 轮）`);
+    const nextState = {
+      ...clone(state),
+      history: clone(state.history.slice(0, lastRoundIdx)),
+      compact: null,
+      holdMismatch: false,
+      pausedByUser: false,
+      lastError: '',
+      vault,
+    };
+    const newThrough = materialize(nextState).through;
+    return {
+      state: nextState,
+      oldThrough,
+      newThrough,
+      removedRounds: oldThrough - newThrough,
+      memory: materialize(nextState),
+    };
   }
 
   function validateDelta(raw, old, expectedRounds, batchId = uid(), options = {}) {
@@ -1168,7 +1250,7 @@ const JDMCore = (() => {
    * 以零轮次增量批次（sources: []）原子落盘，自动向内部保险箱留存编辑前快照，
    * 同步更新世界书注入正文，且后续自动整理将严格以手改结果作为上下文延续，绝不回滚覆盖。
    */
-  function applyManualMemoryEdit(state, rounds, edits = {}) {
+  function applyManualMemoryEdit(state, rounds, edits = {}, options = {}) {
     if (!state || !isObject(state)) throw new Error('记忆状态无效，未保存修改。');
     const old = materialize(state);
     if (!old.through) throw new Error('当前还没有已归档记忆，满轮整理后即可手动编辑。');
@@ -1377,11 +1459,15 @@ const JDMCore = (() => {
       at: new Date().toISOString(),
       sources: [],
       prefix,
-      note: '手动编辑记忆',
+      note: optionalString(options.note, 200) || '手动编辑记忆',
       delta,
     };
 
-    const vault = captureVault(state.vault, state, `手动编辑前备份（共 ${old.through} 轮）`);
+    const vault = captureVault(
+      state.vault,
+      state,
+      optionalString(options.vaultReason, 120) || `手动编辑前备份（共 ${old.through} 轮）`,
+    );
     const nextState = {
       ...clone(state),
       history: [...clone(state.history), batch],
@@ -1458,6 +1544,7 @@ const JDMCore = (() => {
             through: validatedVault.through,
             history: validatedVault.history,
             compact: normalizeCompactRecord(input.vault.compact),
+            ...(Array.isArray(input.vault.pinnedFacts) ? { pinnedFacts: normalizePinnedFacts(input.vault.pinnedFacts) } : {}),
             at: String(input.vault.at || new Date().toISOString()),
             reason: String(input.vault.reason || '历史记忆备份').slice(0, 120),
           };
@@ -1477,6 +1564,7 @@ const JDMCore = (() => {
       compact,
       holdMismatch: !!input.holdMismatch,
       vault,
+      pinnedFacts: normalizePinnedFacts(input.pinnedFacts),
       history,
       createdAt: input.createdAt || new Date().toISOString(),
     };
@@ -1512,7 +1600,12 @@ const JDMCore = (() => {
    * - prompt !== true：导出可读全文报告
    */
   function renderMemory(memory, _includeSuggestions = false, _legacyMode = 'off', options = {}) {
-    if (!memory?.through && !memory?.summary) return '';
+    const pinnedFacts = normalizePinnedFacts(memory?.pinnedFacts);
+    const hasArchive = Boolean(memory?.through || memory?.summary);
+    if (!hasArchive && !pinnedFacts.length) return '';
+    if (!hasArchive && pinnedFacts.length) {
+      return `【置顶铁律（玩家手写 · 绝对不可遗忘或改写）】\n${pinnedFacts.map(f => `- ${safeText(f.text)}`).join('\n')}`;
+    }
     const prompt = options.prompt === true;
     const source = prompt ? projectForPrompt(memory, options) : memory;
     const omitRecent = Math.max(0, Number(options.omitRecentRounds) || 0);
@@ -1522,6 +1615,10 @@ const JDMCore = (() => {
       : `已整理至第${memory.through}轮${memory.skipped ? `（另有${memory.skipped}轮独立番外未计入主线）` : ''}`;
 
     let text = `${headerNote}\n\n`;
+    if (pinnedFacts.length) {
+      text += `【置顶铁律（玩家手写 · 绝对不可遗忘或改写）】\n`;
+      text += pinnedFacts.map(f => `- ${safeText(f.text)}`).join('\n') + '\n\n';
+    }
 
     if (prompt) {
       const scene = source.scene;
@@ -1697,7 +1794,9 @@ const JDMCore = (() => {
       item: r.item || null,
     }));
 
+    const pinnedFacts = normalizePinnedFacts(old?.pinnedFacts);
     const userPayload = {
+      ...(pinnedFacts.length ? { 玩家置顶铁律_只读最高优先级: pinnedFacts.map(f => f.text) } : {}),
       已封存前情分卷_只读勿重写: sealedDigest,
       当前在途分卷: {
         当前分卷起始轮: currentFromRound,
@@ -1826,6 +1925,524 @@ const JDMCore = (() => {
     ];
   }
 
+  /**
+   * AI 记忆编辑助手：玩家用一句自然语言说明修改意图，
+   * 模型只输出需要变动的补丁 JSON，由界面渲染预览卡待玩家确认后才原子落盘。
+   */
+  function revisionProposalMessages(memory, instruction) {
+    const instr = String(instruction || '').trim();
+    if (!instr) throw new Error('请先描述希望修改或整理的记忆内容。');
+
+    const allEvents = Array.isArray(memory?.events) ? memory.events : [];
+    const mentionedRounds = new Set();
+    for (const match of instr.matchAll(/(?:第\s*|#)(\d{1,4})\s*轮?/g)) {
+      const n = Number(match[1]);
+      if (Number.isInteger(n) && n >= 1) mentionedRounds.add(n);
+    }
+    const pickedEventsMap = new Map();
+    allEvents.slice(-30).forEach(e => pickedEventsMap.set(e.round, e));
+    for (const r of mentionedRounds) {
+      for (let d = -1; d <= 1; d++) {
+        const hit = allEvents.find(e => e.round === r + d);
+        if (hit) pickedEventsMap.set(hit.round, hit);
+      }
+    }
+    const eventsForEditor = [...pickedEventsMap.values()]
+      .sort((a, b) => a.round - b.round)
+      .map(e => ({
+        round: e.round,
+        time: e.time,
+        place: e.place,
+        description: e.description,
+        item: e.item || null,
+        consequences: e.consequences || [],
+      }));
+
+    const snapshot = {
+      through: Number(memory?.through) || 0,
+      pinnedFacts: normalizePinnedFacts(memory?.pinnedFacts).map(f => ({ id: f.id, text: f.text })),
+      scene: memory?.scene || null,
+      chapters: (memory?.chapters || []).map(ch => ({
+        index: ch.index,
+        fromRound: ch.fromRound,
+        toRound: ch.toRound,
+        title: ch.title || '',
+        summary: ch.summary || '',
+      })),
+      openChapter: memory?.openChapter
+        ? {
+            fromRound: memory.openChapter.fromRound,
+            toRound: memory.openChapter.toRound,
+            title: memory.openChapter.title || '',
+            summary: memory.openChapter.summary || '',
+          }
+        : null,
+      legacySummary: (!memory?.chapters?.length && !memory?.openChapter) ? (memory?.summary || '') : '',
+      threads: (memory?.threads || []).map(t => ({
+        id: t.id,
+        kind: t.kind,
+        title: t.title || '',
+        known: t.known || t.content || '',
+        unknown: t.unknown || '',
+        due: t.due || '',
+        status: t.status || '',
+        state: normalizeThreadState(t.state, t.status),
+      })),
+      events: eventsForEditor,
+    };
+
+    const systemPrompt = `你是「砚台 · 记忆编辑助手」，服务于酒馆虚构角色扮演。你的任务是根据用户的自然语言修改要求，精准生成一份「增量修订方案 JSON」，交由用户预览并点击确认后再写入档案。
+
+严守原则：
+1. 只输出**确实需要改动**的字段，没提到、无需改动的旧卷/旧事件/旧线程一律不要输出。
+2. 绝不续写未来剧情，绝不编造用户未提及的新事实。
+3. 严禁输出 Markdown 代码围栏以外的多余解释；只返回一个合法 JSON 对象，格式如下：
+{
+  "reply": "用 1-2 句温和清晰的中文向用户说明本次拟改动的要点（若发现无需改动或需用户补充信息，也在此直接说明）",
+  "pinnedFactUpdates": [
+    { "op": "add|update|delete", "id": "更新或删除时填原id，新增留空", "text": "铁律内容" }
+  ],
+  "scene": null,
+  "chapterUpdates": [
+    { "target": "chapter|openChapter", "index": 1, "title": "新标题（可选）", "summary": "修改后的该卷/该阶段完整纪要" }
+  ],
+  "summary": null,
+  "threadUpdates": [
+    { "op": "add|update|resolve|delete", "id": "已有线程id（新增留空）", "kind": "未完成事项/约定/誓言/任务/案件/线索/悬念", "title": "标题", "content": "已确认内容", "unknown": "待解或条件", "status": "进展简述", "state": "open/blocked/dormant/resolved/dropped" }
+  ],
+  "eventUpdates": [
+    { "op": "update|delete", "round": 12, "time": "时间（不改可省略）", "place": "地点（不改可省略）", "description": "修改后的该轮经过", "item": null, "consequences": [] }
+  ]
+}
+说明：
+- 若用户要求修改「此刻场景」（时间/地点/在场/知情差），"scene" 填完整的 {"time","location","present":[],"secrets":[]} 对象；不改场景则填 null。
+- 若档案处于旧版无分卷模式（chapters 与 openChapter 均为空）且需要改摘要，填 "summary" 字符串；否则填 null。
+- eventUpdates 中若不改动 item 或 consequences，可直接省略对应键；若要清除该轮信物，将 item 显式设为 null。`;
+
+    return [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: JSON.stringify({ 用户修改要求: instr, 当前记忆档案: snapshot }) },
+    ];
+  }
+
+  function formatSceneDigest(scene) {
+    if (!scene) return '（无场景锚点）';
+    const parts = [
+      scene.time ? `时间：${scene.time}` : '',
+      scene.location ? `地点：${scene.location}` : '',
+      scene.present?.length ? `在场：${scene.present.join('、')}` : '',
+      scene.secrets?.length ? `知情差：${scene.secrets.join('；')}` : '',
+    ].filter(Boolean);
+    return parts.join(' ｜ ') || '（无场景锚点）';
+  }
+
+  function parseRevisionProposal(raw, memory) {
+    const value = typeof raw === 'string' ? parseResponse(raw) : raw;
+    if (!isObject(value)) throw new Error('记忆编辑助手没有返回有效方案，请稍后重试。');
+    const reply = optionalString(value.reply || value.explanation || value.message, 1000) || '已根据你的描述生成以下修改方案，请核对后应用：';
+    const changes = [];
+    let seq = 1;
+    const pushChange = item => changes.push({ changeId: `chg-${seq++}`, ...item });
+
+    // 1. Pinned facts
+    const curPins = normalizePinnedFacts(memory?.pinnedFacts);
+    if (Array.isArray(value.pinnedFactUpdates)) {
+      for (const rawOp of value.pinnedFactUpdates) {
+        if (!isObject(rawOp)) continue;
+        const op = optionalString(rawOp.op, 20).toLowerCase();
+        const id = optionalString(rawOp.id, 120);
+        const text = optionalString(rawOp.text || rawOp.content, 400);
+        const existing = id
+          ? curPins.find(f => f.id === id)
+          : (text ? curPins.find(f => f.text === text) : null);
+        if (op === 'delete') {
+          if (!existing) continue;
+          pushChange({
+            category: 'pinned',
+            op: 'delete',
+            label: '置顶铁律',
+            before: existing.text,
+            after: '（移除此条铁律）',
+            payload: { op: 'delete', id: existing.id },
+          });
+        } else if (op === 'update') {
+          if (!existing || !text || existing.text === text) continue;
+          pushChange({
+            category: 'pinned',
+            op: 'update',
+            label: '置顶铁律',
+            before: existing.text,
+            after: text,
+            payload: { op: 'update', id: existing.id, text },
+          });
+        } else if (op === 'add' && text) {
+          if (curPins.some(f => f.text === text)) continue;
+          pushChange({
+            category: 'pinned',
+            op: 'add',
+            label: '置顶铁律',
+            before: '',
+            after: text,
+            payload: { op: 'add', text },
+          });
+        }
+      }
+    }
+
+    // 2. Scene
+    if (isObject(value.scene)) {
+      const nextScene = normalizeScene(value.scene, null);
+      if (JSON.stringify(nextScene) !== JSON.stringify(memory?.scene || null)) {
+        pushChange({
+          category: 'scene',
+          op: memory?.scene ? 'update' : 'add',
+          label: '当前场景与知情差',
+          before: formatSceneDigest(memory?.scene),
+          after: formatSceneDigest(nextScene),
+          payload: { scene: nextScene },
+        });
+      }
+    }
+
+    // 3. Chapters / openChapter
+    if (Array.isArray(value.chapterUpdates) && memory?.through > 0) {
+      for (const cu of value.chapterUpdates) {
+        if (!isObject(cu)) continue;
+        const target = optionalString(cu.target, 30);
+        const nextSummary = optionalString(cu.summary, 30000);
+        const nextTitle = optionalString(cu.title, 80);
+        if (!nextSummary && !nextTitle) continue;
+        if (target === 'openChapter' && memory.openChapter) {
+          const prev = memory.openChapter;
+          const mergedTitle = nextTitle || prev.title || '';
+          const mergedSummary = nextSummary || prev.summary || '';
+          if (mergedTitle === (prev.title || '') && mergedSummary === (prev.summary || '')) continue;
+          pushChange({
+            category: 'chapter',
+            op: 'update',
+            label: `当前阶段（第 ${prev.fromRound}—${prev.toRound} 轮）`,
+            before: `${prev.title ? `【${prev.title}】` : ''}${prev.summary || ''}`,
+            after: `${mergedTitle ? `【${mergedTitle}】` : ''}${mergedSummary}`,
+            payload: { target: 'openChapter', title: mergedTitle, summary: mergedSummary },
+          });
+        } else {
+          const idx = Number(cu.index);
+          const prev = (memory.chapters || []).find(c => c.index === idx);
+          if (!prev) continue;
+          const mergedTitle = nextTitle || prev.title || '';
+          const mergedSummary = nextSummary || prev.summary || '';
+          if (mergedTitle === (prev.title || '') && mergedSummary === (prev.summary || '')) continue;
+          pushChange({
+            category: 'chapter',
+            op: 'update',
+            label: `第 ${prev.index} 卷（第 ${prev.fromRound}—${prev.toRound} 轮）`,
+            before: `${prev.title ? `【${prev.title}】` : ''}${prev.summary || ''}`,
+            after: `${mergedTitle ? `【${mergedTitle}】` : ''}${mergedSummary}`,
+            payload: { target: 'chapter', index: prev.index, title: mergedTitle, summary: mergedSummary },
+          });
+        }
+      }
+    }
+
+    // 4. Legacy flat summary
+    if (typeof value.summary === 'string' && value.summary.trim() && memory?.through > 0 && !memory.chapters?.length && !memory.openChapter) {
+      const nextSum = value.summary.trim().slice(0, 120000);
+      if (nextSum !== (memory.summary || '').trim()) {
+        pushChange({
+          category: 'summary',
+          op: 'update',
+          label: '主线纪要',
+          before: memory.summary || '',
+          after: nextSum,
+          payload: { summary: nextSum },
+        });
+      }
+    }
+
+    // 5. Threads
+    const curThreads = Array.isArray(memory?.threads) ? memory.threads : [];
+    if (Array.isArray(value.threadUpdates) && memory?.through > 0) {
+      for (const tu of value.threadUpdates) {
+        if (!isObject(tu)) continue;
+        const op = optionalString(tu.op, 20).toLowerCase() || 'update';
+        const rawId = optionalString(tu.id, 200);
+        const rawTitle = optionalString(tu.title, 300);
+        const existing = rawId
+          ? curThreads.find(t => t.id === rawId)
+          : (rawTitle ? curThreads.find(t => (t.title || '').trim() === rawTitle) : null);
+
+        if (op === 'delete') {
+          if (!existing) continue;
+          pushChange({
+            category: 'thread',
+            op: 'delete',
+            label: `${existing.kind} · ${existing.title || existing.content.slice(0, 24)}`,
+            before: `${existing.known || existing.content}（${existing.status}）`,
+            after: '（彻底删除此条目）',
+            payload: { op: 'delete', id: existing.id },
+          });
+        } else if (op === 'resolve') {
+          if (!existing) continue;
+          const nextStatus = optionalString(tu.status || tu.reason, 400) || '已结案';
+          pushChange({
+            category: 'thread',
+            op: 'resolve',
+            label: `${existing.kind} · ${existing.title || existing.content.slice(0, 24)}`,
+            before: `${existing.status || '进行中'}（生效中）`,
+            after: `已结案：${nextStatus}（不再占提示词 Token）`,
+            payload: { op: 'resolve', id: existing.id, status: nextStatus },
+          });
+        } else if (op === 'add' || (!existing && (rawTitle || optionalString(tu.content || tu.known, 1200)))) {
+          const kind = normalizeKind(tu.kind, '');
+          const title = rawTitle || optionalString(tu.content || tu.known, 60);
+          const content = optionalString(tu.content || tu.known, 1800) || title;
+          if (!content) continue;
+          const unknown = optionalString(tu.unknown, 1000);
+          const status = optionalString(tu.status, 400) || '进行中';
+          const st = normalizeThreadState(tu.state || 'open', status);
+          pushChange({
+            category: 'thread',
+            op: 'add',
+            label: `新增${kind} · ${title}`,
+            before: '',
+            after: `${content}${unknown ? `｜待解：${unknown}` : ''}（${status}）`,
+            payload: { op: 'add', thread: { kind, title, content, known: content, unknown, status, state: st } },
+          });
+        } else if (existing) {
+          const nextTitle = rawTitle || existing.title;
+          const nextKind = tu.kind ? normalizeKind(tu.kind, existing.kind) : existing.kind;
+          const nextContent = optionalString(tu.content || tu.known, 1800) || existing.known || existing.content;
+          const nextUnknown = tu.unknown !== undefined ? optionalString(tu.unknown, 1000) : (existing.unknown || '');
+          const nextStatus = optionalString(tu.status, 400) || existing.status;
+          const nextStateVal = tu.state ? normalizeThreadState(tu.state, nextStatus) : normalizeThreadState(existing.state, nextStatus);
+          const beforeStr = `[${existing.kind}] ${existing.title}：${existing.known || existing.content}${existing.unknown ? `｜待解：${existing.unknown}` : ''}（${existing.status}）`;
+          const afterStr = `[${nextKind}] ${nextTitle}：${nextContent}${nextUnknown ? `｜待解：${nextUnknown}` : ''}（${nextStatus}）`;
+          if (beforeStr === afterStr && nextStateVal === normalizeThreadState(existing.state, existing.status)) continue;
+          pushChange({
+            category: 'thread',
+            op: 'update',
+            label: `${nextKind} · ${nextTitle}`,
+            before: beforeStr,
+            after: afterStr,
+            payload: {
+              op: 'update',
+              id: existing.id,
+              thread: {
+                id: existing.id,
+                kind: nextKind,
+                title: nextTitle,
+                content: nextContent,
+                known: nextContent,
+                unknown: nextUnknown,
+                status: nextStatus,
+                state: nextStateVal,
+              },
+            },
+          });
+        }
+      }
+    }
+
+    // 6. Events
+    const curEventsByRound = new Map((memory?.events || []).map(e => [e.round, e]));
+    if (Array.isArray(value.eventUpdates) && memory?.through > 0) {
+      for (const eu of value.eventUpdates) {
+        if (!isObject(eu)) continue;
+        const round = Number(eu.round);
+        const existing = curEventsByRound.get(round);
+        if (!existing) continue;
+        const op = optionalString(eu.op, 20).toLowerCase() || 'update';
+        if (op === 'delete') {
+          pushChange({
+            category: 'event',
+            op: 'delete',
+            label: `第 ${round} 轮事件`,
+            before: `${existing.description}${existing.item ? `｜信物：${existing.item.name}` : ''}`,
+            after: '（移除此轮冗余事件记录，不改变总轮数）',
+            payload: { op: 'delete', round },
+          });
+        } else {
+          const nextEv = {
+            round,
+            time: eu.time !== undefined ? (optionalString(eu.time, 300) || '未明') : existing.time,
+            place: eu.place !== undefined ? (optionalString(eu.place, 500) || '未明') : existing.place,
+            description: eu.description !== undefined ? (optionalString(eu.description, 4000) || existing.description) : existing.description,
+            item: Object.prototype.hasOwnProperty.call(eu, 'item') ? normalizeItem(eu.item) : existing.item,
+            consequences: eu.consequences !== undefined ? stringList(eu.consequences, 8, 800) : (existing.consequences || []),
+          };
+          const formatEv = ev => [
+            `${ev.time && ev.time !== '未明' ? `${ev.time} · ` : ''}${ev.place && ev.place !== '未明' ? `${ev.place}：` : ''}${ev.description}`,
+            ev.item ? `信物：${ev.item.name}（${ev.item.reason}）` : '',
+            ev.consequences?.length ? `暗线：${ev.consequences.join('；')}` : '',
+          ].filter(Boolean).join(' ｜ ');
+          const beforeStr = formatEv(existing);
+          const afterStr = formatEv(nextEv);
+          if (beforeStr === afterStr) continue;
+          pushChange({
+            category: 'event',
+            op: 'update',
+            label: `第 ${round} 轮事件`,
+            before: beforeStr,
+            after: afterStr,
+            payload: { op: 'update', event: nextEv },
+          });
+        }
+      }
+    }
+
+    return { reply, changes };
+  }
+
+  function applyRevisionProposal(state, rounds, proposal, selectedIds = null) {
+    if (!state || !isObject(state)) throw new Error('记忆状态无效，未应用修改。');
+    const allChanges = Array.isArray(proposal?.changes) ? proposal.changes : [];
+    const filterSet = selectedIds ? new Set(selectedIds) : null;
+    const picked = filterSet ? allChanges.filter(c => filterSet.has(c.changeId)) : allChanges;
+    if (!picked.length) return { state, changed: false, appliedCount: 0, memory: materialize(state) };
+
+    let workingState = clone(state);
+    let anyChanged = false;
+    let appliedCount = 0;
+
+    // 1. Pinned fact changes (work even at round 0!)
+    const pinChanges = picked.filter(c => c.category === 'pinned');
+    if (pinChanges.length) {
+      let nextPins = normalizePinnedFacts(workingState.pinnedFacts);
+      for (const ch of pinChanges) {
+        const p = ch.payload || {};
+        if (p.op === 'delete') {
+          const beforeLen = nextPins.length;
+          nextPins = nextPins.filter(f => f.id !== p.id);
+          if (nextPins.length !== beforeLen) appliedCount++;
+        } else if (p.op === 'update') {
+          const idx = nextPins.findIndex(f => f.id === p.id);
+          if (idx >= 0 && p.text) {
+            nextPins[idx] = { ...nextPins[idx], text: p.text };
+            appliedCount++;
+          }
+        } else if (p.op === 'add' && p.text) {
+          nextPins.push({ id: `pin-${uid()}`, text: p.text, createdAt: new Date().toISOString() });
+          appliedCount++;
+        }
+      }
+      const pinRes = updatePinnedFacts(workingState, nextPins);
+      if (pinRes.changed) {
+        workingState = pinRes.state;
+        anyChanged = true;
+      }
+    }
+
+    // 2. Archive changes (scene / chapter / summary / thread / event)
+    const archiveChanges = picked.filter(c => c.category !== 'pinned');
+    if (archiveChanges.length) {
+      const mem = materialize(workingState);
+      if (!mem.through) throw new Error('当前还没有已归档的剧情记录，仅可应用置顶铁律改动。');
+      const edits = {};
+      const nextChapters = clone(mem.chapters || []);
+      let nextOpen = mem.openChapter ? clone(mem.openChapter) : null;
+      let chaptersTouched = false;
+      const nextThreads = clone(mem.threads || []);
+      const removedThreadIds = [];
+      let threadsTouched = false;
+      const nextEvents = [];
+      const removedEventRounds = [];
+
+      for (const ch of archiveChanges) {
+        const p = ch.payload || {};
+        if (ch.category === 'scene') {
+          edits.scene = p.scene;
+          appliedCount++;
+        } else if (ch.category === 'chapter') {
+          if (p.target === 'openChapter' && nextOpen) {
+            nextOpen = { ...nextOpen, title: p.title, summary: p.summary };
+            chaptersTouched = true;
+            appliedCount++;
+          } else if (p.target === 'chapter') {
+            const targetCh = nextChapters.find(c => c.index === p.index);
+            if (targetCh) {
+              targetCh.title = p.title;
+              targetCh.summary = p.summary;
+              chaptersTouched = true;
+              appliedCount++;
+            }
+          }
+        } else if (ch.category === 'summary') {
+          edits.summary = p.summary;
+          appliedCount++;
+        } else if (ch.category === 'thread') {
+          threadsTouched = true;
+          if (p.op === 'delete' && p.id) {
+            removedThreadIds.push(p.id);
+            appliedCount++;
+          } else if (p.op === 'resolve' && p.id) {
+            const idx = nextThreads.findIndex(t => t.id === p.id);
+            if (idx >= 0) {
+              nextThreads[idx] = { ...nextThreads[idx], state: 'resolved', importance: 'background', status: p.status || '已结案' };
+              appliedCount++;
+            }
+          } else if (p.op === 'add' && p.thread) {
+            nextThreads.push({
+              id: `t-ai-${uid()}`,
+              at: `第 ${mem.through} 轮`,
+              people: '未指明',
+              due: '未说明',
+              importance: 'active',
+              nextEvidence: '',
+              lastTouchedRound: mem.through,
+              relatedEventIds: [],
+              ...p.thread,
+            });
+            appliedCount++;
+          } else if (p.op === 'update' && p.thread) {
+            const idx = nextThreads.findIndex(t => t.id === p.id);
+            if (idx >= 0) {
+              nextThreads[idx] = { ...nextThreads[idx], ...p.thread };
+              appliedCount++;
+            }
+          }
+        } else if (ch.category === 'event') {
+          if (p.op === 'delete' && Number.isInteger(p.round)) {
+            removedEventRounds.push(p.round);
+            appliedCount++;
+          } else if (p.op === 'update' && p.event) {
+            nextEvents.push(p.event);
+            appliedCount++;
+          }
+        }
+      }
+
+      if (chaptersTouched) {
+        edits.chapters = nextChapters;
+        edits.openChapter = nextOpen;
+      }
+      if (threadsTouched) {
+        edits.threads = nextThreads.filter(t => !removedThreadIds.includes(t.id));
+        edits.removedThreadIds = removedThreadIds;
+      }
+      if (nextEvents.length) edits.events = nextEvents;
+      if (removedEventRounds.length) edits.removedEventRounds = removedEventRounds;
+
+      const editRes = applyManualMemoryEdit(workingState, rounds, edits, {
+        note: 'AI 记忆助手修订',
+        vaultReason: `AI 记忆助手修订前备份（共 ${mem.through} 轮）`,
+      });
+      if (editRes.changed) {
+        workingState = {
+          ...editRes.state,
+          vault: captureVault(state.vault, state, `AI 记忆助手修订前备份（共 ${mem.through} 轮）`),
+        };
+        anyChanged = true;
+      }
+    }
+
+    return {
+      state: workingState,
+      changed: anyChanged,
+      appliedCount,
+      memory: materialize(workingState),
+    };
+  }
+
   function validateAssistantOutput(raw, memory, level = 1) {
     const value = typeof raw === 'string' ? parseResponse(raw) : raw;
     if (!isObject(value)) throw new Error('记忆助手没有返回有效的压缩结果。');
@@ -1906,6 +2523,9 @@ const JDMCore = (() => {
     roundsFrom,
     emptyState,
     emptyMemory,
+    normalizePinnedFacts,
+    updatePinnedFacts,
+    rollbackLatestBatch,
     normalizeScene,
     composeChronicle,
     extractLongTermAnchors,
@@ -1931,6 +2551,9 @@ const JDMCore = (() => {
     migrationMessages,
     validateMigrationOutput,
     assistantQuestionMessages,
+    revisionProposalMessages,
+    parseRevisionProposal,
+    applyRevisionProposal,
     validateAssistantOutput,
     safeText,
     normalizeApiUrl,

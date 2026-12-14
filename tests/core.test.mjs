@@ -446,3 +446,164 @@ test('applyManualMemoryEdit supports multi-section direct edit, delete, token tr
   assert.equal(restoredMem.events.length, 3);
   assert.equal(restoredMem.threads.some(t => t.id === vowThread.id), true);
 });
+
+test('v0.5.0 pinnedFacts work from Round 0, render at top of prompt, feed requestMessages, and stay backward-compatible', () => {
+  // Old 0.4.x save without pinnedFacts field loads cleanly with []
+  const legacyState = C.emptyState('old-chat');
+  delete legacyState.pinnedFacts;
+  const validatedLegacy = C.validateState(legacyState);
+  assert.deepEqual(validatedLegacy.pinnedFacts, []);
+  assert.deepEqual(C.materialize(validatedLegacy).pinnedFacts, []);
+
+  // Round 0 pinnedFacts render immediately with 0 archived rounds
+  const updated = C.updatePinnedFacts(validatedLegacy, [
+    { id: 'pin-1', text: '清砚对花生严重过敏，误食会呼吸困难' },
+    { id: 'pin-2', text: '两人已在老宅祠堂私下立约，外人尚不知情' },
+  ]);
+  assert.equal(updated.changed, true);
+  const persisted = C.validateState(JSON.parse(JSON.stringify(updated.state)));
+  const mem0 = C.materialize(persisted);
+  assert.equal(mem0.pinnedFacts.length, 2);
+
+  const renderedAtZero = C.renderMemory(mem0, false, 'off', { prompt: true });
+  assert.match(renderedAtZero, /^【置顶铁律（玩家手写 · 绝对不可遗忘或改写）】/);
+  assert.match(renderedAtZero, /清砚对花生严重过敏/);
+  assert.match(renderedAtZero, /老宅祠堂私下立约/);
+
+  // Summarization request passes pinnedFacts as read-only highest-priority constraints
+  const rounds = C.roundsFrom([msg('u1', true), msg('a1', false)]);
+  const req = C.requestMessages('规则', mem0, rounds, '');
+  const payload = JSON.parse(req[1].content);
+  assert.deepEqual(payload.玩家置顶铁律_只读最高优先级, [
+    '清砚对花生严重过敏，误食会呼吸困难',
+    '两人已在老宅祠堂私下立约，外人尚不知情',
+  ]);
+
+  // After archiving Round 1, pinnedFacts STILL appear at the very top of rendered prompt
+  const d1 = C.validateDelta({
+    events: [{ round: 1, description: '第1轮初遇。' }],
+    chapterTitle: '初遇',
+    chapterSummary: '两人在雨巷初遇。',
+    threads: { upsert: [], resolve: [] },
+  }, mem0, [1], 'b1');
+  persisted.history.push(C.makeBatch(d1, rounds, 0));
+  const renderedAfter = C.renderMemory(C.materialize(persisted), false, 'off', { prompt: true });
+  const pinIdx = renderedAfter.indexOf('【置顶铁律');
+  const sumIdx = renderedAfter.indexOf('【分卷主线纪要】');
+  assert.ok(pinIdx > 0 && pinIdx < sumIdx, 'Pinned facts must precede chapter chronicle in prompt');
+});
+
+test('v0.5.0 rollbackLatestBatch pops latest round-bearing batch and preserves full snapshot in vault', () => {
+  const rounds = C.roundsFrom([
+    msg('u1', true), msg('a1', false),
+    msg('u2', true), msg('a2', false),
+    msg('u3', true), msg('a3', false),
+    msg('u4', true), msg('a4', false),
+  ]);
+  let state = C.emptyState('rb-chat');
+  state.enabled = true;
+
+  const d1 = C.validateDelta({
+    events: [{ round: 1, description: 'R1' }, { round: 2, description: 'R2' }],
+    chapterTitle: '卷一',
+    chapterSummary: '前两轮摘要。',
+    threads: { upsert: [], resolve: [] },
+  }, C.materialize(state), [1, 2], 'b1');
+  state.history.push(C.makeBatch(d1, rounds, 0));
+
+  const d2 = C.validateDelta({
+    events: [{ round: 3, description: 'R3' }, { round: 4, description: 'R4' }],
+    chapterTitle: '卷一',
+    chapterSummary: '前四轮摘要。',
+    threads: { upsert: [], resolve: [] },
+  }, C.materialize(state), [3, 4], 'b2');
+  state.history.push(C.makeBatch(d2, rounds, 2));
+
+  // Add a trailing 0-round manual edit on top of batch 2
+  state = C.applyManualMemoryEdit(state, rounds, {
+    events: [{ round: 4, time: '深夜', place: '庭院', description: 'R4手改版' }],
+  }).state;
+  assert.equal(C.materialize(state).through, 4);
+
+  const rolled = C.rollbackLatestBatch(state);
+  assert.equal(rolled.oldThrough, 4);
+  assert.equal(rolled.newThrough, 2);
+  assert.equal(rolled.removedRounds, 2);
+  assert.equal(rolled.memory.through, 2);
+  assert.equal(rolled.state.vault?.through, 4);
+
+  // Restoring from vault brings back all 4 rounds including the manual edit
+  const restored = C.restoreFromVault(rolled.state, rounds);
+  const restoredMem = C.materialize(restored);
+  assert.equal(restoredMem.through, 4);
+  assert.equal(restoredMem.events.find(e => e.round === 4)?.description, 'R4手改版');
+});
+
+test('v0.5.0 AI revision proposal parses self-healed diff, supports selective apply, and restores full vault cleanly', () => {
+  const rounds = C.roundsFrom([
+    msg('u1', true), msg('a1', false),
+    msg('u2', true), msg('a2', false),
+    msg('u3', true), msg('a3', false),
+  ]);
+  let state = C.emptyState('rev-chat');
+  state.enabled = true;
+  state = C.updatePinnedFacts(state, [{ id: 'pin-old', text: '旧铁律：左臂有伤' }]).state;
+  const d1 = C.validateDelta({
+    scene: { time: '黄昏', location: '书房', present: ['清砚', '宋仲庭'], secrets: ['机密A'] },
+    events: [
+      { round: 1, description: '两人在书房激烈决裂。', item: { name: '翡翠镯', reason: '尚未归还' } },
+      { round: 2, description: '次日茶楼偶遇。' },
+      { round: 3, description: '送回密信。' },
+    ],
+    chapterTitle: '风波',
+    chapterSummary: '两人激烈决裂后在茶楼偶遇。',
+    threads: {
+      upsert: [{ id: 't-jade', kind: '线索', title: '翡翠镯去向', content: '尚未归还', status: '进行中' }],
+      resolve: [],
+    },
+  }, C.materialize(state), [1, 2, 3], 'b1');
+  state.history.push(C.makeBatch(d1, rounds, 0));
+
+  const mem = C.materialize(state);
+  const reqMsgs = C.revisionProposalMessages(mem, '把第1轮决裂改轻成拌嘴，把翡翠镯结案，再加一条置顶铁律');
+  const reqObj = JSON.parse(reqMsgs[1].content);
+  assert.ok(reqObj.当前记忆档案.events.some(e => e.round === 1));
+
+  const messyAiJson = `\`\`\`json
+  {
+    "reply": "已将第 1 轮改为轻微拌嘴、结案翡翠镯线索，并补充新置顶铁律。",
+    "pinnedFactUpdates": [
+      { "op": "add", "text": "清砚不喝苦茶" },
+    ],
+    "threadUpdates": [
+      { "op": "resolve", "id": "${mem.threads[0].id}", "status": "已当面归还" },
+    ],
+    "eventUpdates": [
+      { "op": "update", "round": 1, "description": "两人在书房略微拌嘴，并未决裂。" },
+    ],
+  }
+  \`\`\``;
+
+  const proposal = C.parseRevisionProposal(messyAiJson, mem);
+  assert.equal(proposal.changes.length, 3);
+  assert.deepEqual(proposal.changes.map(c => c.category), ['pinned', 'thread', 'event']);
+
+  // Selectively apply only pinned + event (uncheck thread resolve)
+  const selected = proposal.changes.filter(c => c.category !== 'thread').map(c => c.changeId);
+  const applied = C.applyRevisionProposal(state, rounds, proposal, selected);
+  assert.equal(applied.changed, true);
+  assert.equal(applied.appliedCount, 2);
+
+  const reloaded = C.validateState(JSON.parse(JSON.stringify(applied.state)));
+  const memAfter = C.materialize(reloaded);
+  assert.equal(memAfter.pinnedFacts.length, 2);
+  assert.equal(memAfter.events.find(e => e.round === 1)?.description, '两人在书房略微拌嘴，并未决裂。');
+  // Thread was unchecked, so it stays open!
+  assert.equal(memAfter.threads[0].state, 'open');
+
+  // One-click vault undo restores BOTH the original Round 1 description AND original 1 pinnedFact!
+  const undone = C.restoreFromVault(reloaded, rounds);
+  const memUndone = C.materialize(undone);
+  assert.equal(memUndone.pinnedFacts.length, 1);
+  assert.equal(memUndone.events.find(e => e.round === 1)?.description, '两人在书房激烈决裂。');
+});

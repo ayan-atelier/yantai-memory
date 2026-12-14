@@ -481,3 +481,153 @@ test('createApi custom Unauthorized adds missing-key guidance when local key is 
     else globalThis.localStorage = prevStorage;
   }
 });
+
+test('v0.5.0 api.testConnection tests unsaved draft key, reports latency, and provides friendly 404/401 hints', async () => {
+  const okApi = createApi({
+    context: () => ({}),
+    async request(path, options) {
+      assert.equal(path, '/api/backends/chat-completions/generate');
+      assert.match(options.body.custom_include_headers, /Bearer sk-draft-unsaved/);
+      return { choices: [{ message: { content: 'OK' } }] };
+    },
+  });
+  const okRes = await okApi.testConnection({
+    apiMode: 'custom',
+    apiUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    model: 'qwen-plus',
+    temperature: 0.25,
+    maxTokens: 2048,
+    extraBody: '{}',
+  }, 'sk-draft-unsaved');
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.model, 'qwen-plus');
+  assert.equal(okRes.replyPreview, 'OK');
+  assert.ok(okRes.latencyMs >= 0);
+
+  const err404Api = createApi({
+    context: () => ({}),
+    async request() {
+      return { error: { message: '404 Not Found with sk-draft-secret' } };
+    },
+  });
+  const errRes = await err404Api.testConnection({
+    apiMode: 'custom',
+    apiUrl: 'https://dashscope.aliyuncs.com/compatible-mode',
+    model: 'qwen-plus',
+    temperature: 0.25,
+    maxTokens: 2048,
+    extraBody: '{}',
+  }, 'sk-draft-secret');
+  assert.equal(errRes.ok, false);
+  assert.doesNotMatch(errRes.errorMessage, /sk-draft-secret/);
+  assert.match(errRes.hint, /\/v1/);
+});
+
+test('v0.5.0 engine supports Round-0 pinnedFacts persistence, rerunLatestBatch, applyRevisionProposal, and onAutoError hook', async () => {
+  const metadata = { yantai_memory_auto_enable_opt_in: true };
+  const chat = {
+    key: 'v050-e2e',
+    id: '2026-12-14',
+    name: '顾清晏',
+    avatar: 'gu.png',
+    characterId: 0,
+    metadata,
+    context: {
+      chatMetadata: metadata,
+      characters: [{ avatar: 'gu.png', name: '顾清晏', data: { extensions: {} } }],
+      updateWorldInfoList: async () => {},
+    },
+    messages: [{ mes: '开场白', is_user: false, name: '顾清晏', is_system: false }],
+  };
+  const books = new Map();
+  const host = {
+    context: () => chat.context,
+    currentChat: () => chat,
+    saveMetadata: async () => {},
+    async request(path, options) {
+      if (path === '/api/worldinfo/get') return structuredClone(books.get(options.body.name) || { entries: {} });
+      if (path === '/api/worldinfo/edit') { books.set(options.body.name, structuredClone(options.body.data)); return { ok: true }; }
+      if (path === '/api/chats/get') return [{ chat_metadata: structuredClone(metadata) }];
+      throw new Error(`unexpected: ${path}`);
+    },
+  };
+  const cfg = () => ({
+    autoEnableNewChats: true,
+    frequency: 2,
+    batchSize: 10,
+    chapterSpan: 24,
+    historyRounds: 5,
+    depth: 12,
+    maxInputChars: 200000,
+    timeoutSeconds: 60,
+    preset: '测试预设',
+  });
+  const storage = createStorage(host, cfg, { context: () => chat, alive: () => true, cacheBridge: { worldInfoCache: new Map() } });
+  let failNext = false;
+  let summarizeCount = 0;
+  const autoErrors = [];
+  const adapter = {
+    ...storage,
+    context: () => chat,
+    key: () => chat.key,
+    isGenerating: () => false,
+    async payload(_c, messages) { return { messages }; },
+    async request() {
+      if (failNext) {
+        failNext = false;
+        throw new Error('Unauthorized');
+      }
+      summarizeCount++;
+      return JSON.stringify({
+        scene: { time: '夜雨', location: '廊下', present: ['顾清晏', '主角'], secrets: [] },
+        events: [
+          { round: 1, description: `第1轮整理版#${summarizeCount}` },
+          { round: 2, description: `第2轮整理版#${summarizeCount}` },
+        ],
+        chapterTitle: `雨夜v${summarizeCount}`,
+        chapterSummary: `第${summarizeCount}版摘要。`,
+        threads: { upsert: [], resolve: [] },
+      });
+    },
+  };
+  const engine = new Engine(adapter, cfg, () => {}, {
+    onAutoError: info => autoErrors.push(info),
+  });
+
+  // 1. Round 0 pinnedFacts immediately create worldbook with 0 API calls
+  const pinRes = await engine.setPinnedFacts([{ id: 'pin-a', text: '主角右耳戴着银色耳扣' }]);
+  assert.equal(pinRes.changed, true);
+  assert.equal(summarizeCount, 0);
+  const savedBook = books.get(metadata.world_info);
+  const bodyEntry = Object.values(savedBook.entries).find(e => e.comment.includes('剧情正文'));
+  assert.match(bodyEntry.content, /主角右耳戴着银色耳扣/);
+
+  // 2. Add 2 rounds -> trigger auto error first -> fires onAutoError once!
+  chat.messages.push(
+    { mes: 'u1', is_user: true, name: '主角' }, { mes: 'a1', is_user: false, name: '顾清晏' },
+    { mes: 'u2', is_user: true, name: '主角' }, { mes: 'a2', is_user: false, name: '顾清晏' },
+  );
+  failNext = true;
+  assert.equal(await engine.run(false), false);
+  assert.equal(autoErrors.length, 1);
+  assert.match(autoErrors[0].message, /Unauthorized/);
+
+  // 3. Succeed on retry, then rerunLatestBatch rolls back & produces v2 summary!
+  assert.equal(await engine.run(true), true);
+  let snap = await engine.sync();
+  assert.equal(snap.memory.openChapter.title, '雨夜v1');
+
+  assert.equal(await engine.rerunLatestBatch(), true);
+  snap = await engine.sync();
+  assert.equal(snap.memory.openChapter.title, '雨夜v2');
+  assert.equal(snap.memory.pinnedFacts.length, 1, 'Pinned facts survive batch rerun intact');
+
+  // 4. Apply AI revision proposal end-to-end
+  const proposal = C.parseRevisionProposal({
+    reply: '已更新第2轮表述。',
+    eventUpdates: [{ op: 'update', round: 2, description: '第2轮经AI助手润色版' }],
+  }, snap.memory);
+  const revRes = await engine.applyRevisionProposal(proposal);
+  assert.equal(revRes.changed, true);
+  assert.equal(revRes.memory.events.find(e => e.round === 2)?.description, '第2轮经AI助手润色版');
+});

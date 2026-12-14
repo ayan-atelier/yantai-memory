@@ -275,9 +275,14 @@ export function createStorage(host, configuration, runtime = {}) {
     };
     ensureCurrent();
     const needsNew = !loaded.owned;
-    // Lazy worldbook creation: when a chat has no bound worldbook yet and zero archived history/note,
+    const hasPersistedContent = Boolean(
+      nextState.history.length ||
+      nextState.note ||
+      (Array.isArray(nextState.pinnedFacts) && nextState.pinnedFacts.length),
+    );
+    // Lazy worldbook creation: when a chat has no bound worldbook yet and zero archived history/note/pinnedFacts,
     // toggling enabled ON or OFF only persists preference in chat_metadata—never creating empty worldbooks!
-    if (needsNew && !loaded.book && !nextState.history.length && !nextState.note) {
+    if (needsNew && !loaded.book && !hasPersistedContent) {
       if (!nextState.enabled) {
         if (loaded.autoEnabled || loaded.autoDisabled || chatMetadata(captured)?.[AUTO_ENABLE_OPT_IN]) {
           await setAutoEnableOptOut(captured, true, guard);
@@ -297,7 +302,7 @@ export function createStorage(host, configuration, runtime = {}) {
       });
       return lazyState;
     }
-    if (needsNew && !nextState.enabled && !nextState.history.length && !nextState.note) {
+    if (needsNew && !nextState.enabled && !hasPersistedContent) {
       if (loaded.autoEnabled || loaded.autoDisabled || chatMetadata(captured)?.[AUTO_ENABLE_OPT_IN]) {
         await setAutoEnableOptOut(captured, true, guard);
       }
