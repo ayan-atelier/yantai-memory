@@ -13,6 +13,11 @@ const JDMMainAPI = (() => {
     return /^(?:o1|o3|o4)(?:$|[-_])/.test(m) || /claude-opus-4-7|claude-opus-5/.test(m);
   }
 
+  function isStreamUnsupported(model = '') {
+    const m = String(model || '').trim().toLowerCase();
+    return m === 'o1' || m === 'o1-2024-12-17';
+  }
+
   function connection(ctx, overrideModel = '') {
     if (ctx?.mainApi !== 'openai') {
       throw new Error('跟随模式支持酒馆“聊天补全”连接。请在酒馆选择聊天补全，或切换为独立自定义 API。');
@@ -85,6 +90,7 @@ const JDMMainAPI = (() => {
   async function build(ctx, settings, messages, parseYaml) {
     const selected = connection(ctx, settings.mainModelOverride);
     const safeMaxTokens = Math.max(512, Math.min(32768, Number(settings.maxTokens) || 8192));
+    const useStream = !isStreamUnsupported(selected.model);
     const payload = await ctx.ChatCompletionService.presetToGeneratePayload({}, {
       temperature: settings.temperature,
       openai_max_tokens: safeMaxTokens,
@@ -94,7 +100,7 @@ const JDMMainAPI = (() => {
       model: selected.model,
       chat_completion_source: selected.source,
       messages: JSON.parse(JSON.stringify(messages)),
-      stream: false,
+      stream: useStream,
       n: 1,
     });
     if (selected.source === 'custom') {
@@ -110,7 +116,7 @@ const JDMMainAPI = (() => {
       messages: JSON.parse(JSON.stringify(messages)),
       model: selected.model,
       chat_completion_source: selected.source,
-      stream: false,
+      stream: useStream,
       n: 1,
       stop: [],
       max_tokens: safeMaxTokens,

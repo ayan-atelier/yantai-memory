@@ -1,7 +1,7 @@
-/* 砚台 · 记忆插件核心确定性引擎（v0.5.1 · 统一命名为「砚台 · 记忆插件」） */
+/* 砚台 · 记忆插件核心确定性引擎（v0.5.2 · 流式保活接包升级，兼容思考模型与纯流式中转站） */
 const JDMCore = (() => {
   'use strict';
-  const VERSION = '0.5.1';
+  const VERSION = '0.5.2';
   const MAX_PINNED_FACTS = 24;
   const DEFAULT_CHAPTER_SPAN = 24;
   const DEFAULT_MAX_AUTO_TRIM = 3;
@@ -2473,6 +2473,11 @@ const JDMCore = (() => {
     return /^(?:o1|o3|o4)(?:$|[-_])/.test(m) || /claude-opus-4-7|claude-opus-5/.test(m);
   }
 
+  function isStreamUnsupported(model = '') {
+    const m = String(model || '').trim().toLowerCase();
+    return m === 'o1' || m === 'o1-2024-12-17';
+  }
+
   function apiPayload(config, messages, key) {
     const model = String(config.model || '').trim();
     if (!model) throw new Error('请先填写或拉取选择记忆模型名称。');
@@ -2491,7 +2496,7 @@ const JDMCore = (() => {
       custom_url: normalizeApiUrl(config.apiUrl),
       model,
       messages,
-      stream: false,
+      stream: !isStreamUnsupported(model),
       n: 1,
       max_tokens: safeMaxTokens,
       custom_include_headers: JSON.stringify({ Authorization: key ? `Bearer ${key}` : '' }),

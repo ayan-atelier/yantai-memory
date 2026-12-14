@@ -4,7 +4,7 @@ import Engine from '../src/modules/memory/engine.js';
 import C from '../src/modules/memory/core.js';
 import { createStorage } from '../src/modules/memory/storage.js';
 import { prepareHistoryWindow, applyHistoryWindow, HISTORY_IGNORE } from '../src/modules/memory/history-window.js';
-import { createApi, writeLocalKey } from '../src/modules/memory/api.js';
+import { createApi, writeLocalKey, readCompletionResponse, MainAPI } from '../src/modules/memory/api.js';
 
 test('automatic run skips leading IF rounds without calling the memory API', async () => {
   const context = {
@@ -630,4 +630,138 @@ test('v0.5.0 engine supports Round-0 pinnedFacts persistence, rerunLatestBatch, 
   const revRes = await engine.applyRevisionProposal(proposal);
   assert.equal(revRes.changed, true);
   assert.equal(revRes.memory.events.find(e => e.round === 2)?.description, '第2轮经AI助手润色版');
+});
+
+test('v0.5.2 streaming keepalive: custom & main API default stream:true, parses OpenAI/Gemini/Claude SSE, falls back to JSON, and handles thinking probe', async () => {
+  // 1) custom apiPayload 默认 stream: true，仅老 o1 回退 stream: false
+  const customPayload = C.apiPayload({
+    apiUrl: 'https://relay.example.com/v1',
+    model: 'gemini-4-hydrogen-单u1M支持工具',
+    temperature: 0.25,
+    maxTokens: 4096,
+    extraBody: '{}',
+  }, [{ role: 'user', content: 'hi' }], 'sk-live');
+  assert.equal(customPayload.stream, true);
+
+  const o1Payload = C.apiPayload({
+    apiUrl: 'https://api.openai.com/v1',
+    model: 'o1-2024-12-17',
+    temperature: 0.25,
+    maxTokens: 4096,
+    extraBody: '{}',
+  }, [{ role: 'user', content: 'hi' }], 'sk-live');
+  assert.equal(o1Payload.stream, false);
+
+  // 2) MainAPI.build 默认 stream: true
+  const mainPayload = await MainAPI.build({
+    mainApi: 'openai',
+    chatCompletionSettings: { chat_completion_source: 'custom' },
+    getChatCompletionModel: () => 'gemini-4-hydrogen',
+    ChatCompletionService: {
+      presetToGeneratePayload: async (_p, _o, extra) => ({ ...extra }),
+    },
+  }, { temperature: 0.25, maxTokens: 4096, mainModelOverride: '' }, [{ role: 'user', content: 'hi' }]);
+  assert.equal(mainPayload.stream, true);
+
+  // Helper to build a Web ReadableStream-like response
+  const makeStreamResp = (chunks, { contentType = 'text/event-stream', ok = true, status = 200 } = {}) => {
+    const enc = new TextEncoder();
+    let idx = 0;
+    let cancelled = false;
+    return {
+      ok,
+      status,
+      headers: { get: k => (String(k).toLowerCase() === 'content-type' ? contentType : null) },
+      body: {
+        getReader() {
+          return {
+            async read() {
+              if (cancelled || idx >= chunks.length) return { done: true, value: undefined };
+              return { done: false, value: enc.encode(chunks[idx++]) };
+            },
+            async cancel() { cancelled = true; },
+            releaseLock() {},
+          };
+        },
+      },
+      async text() { return chunks.join(''); },
+    };
+  };
+
+  // 3) OpenAI SSE stream with reasoning_content + text deltas + [DONE]
+  const sseText = await readCompletionResponse(makeStreamResp([
+    'data: {"choices":[{"delta":{"reasoning_content":"先思考一下"}}]}\n\n',
+    'data: {"choices":[{"delta":{"content":"OK"}}]}\n',
+    'data: {"choices":[{"delta":{"content":"!"}}]}\n',
+    'data: [DONE]\n\n',
+  ]), {});
+  assert.equal(sseText, 'OK!');
+
+  // 4) Gemini SSE stream with thought:true part skipped + real text kept
+  const geminiSse = await readCompletionResponse(makeStreamResp([
+    'data: {"candidates":[{"content":{"parts":[{"thought":true,"text":"internal thoughts"}]}}]}\n',
+    'data: {"candidates":[{"content":{"parts":[{"text":"{\\"summary\\":\\"ok\\"}"}]}}]}\n',
+    'data: [DONE]\n',
+  ]), {});
+  assert.equal(geminiSse, '{"summary":"ok"}');
+
+  // 5) Claude SSE stream with thinking_delta + text_delta + message_stop
+  const claudeSse = await readCompletionResponse(makeStreamResp([
+    'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"plan"}}\n\n',
+    'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"收到"}}\n\n',
+    'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+  ]), {});
+  assert.equal(claudeSse, '收到');
+
+  // 6) Proxy ignores stream:true and returns plain JSON -> seamlessly parsed!
+  const jsonFallback = await readCompletionResponse(makeStreamResp([
+    JSON.stringify({ choices: [{ message: { content: 'PLAIN_JSON_OK' } }] }),
+  ], { contentType: 'application/json' }), {});
+  assert.equal(jsonFallback, 'PLAIN_JSON_OK');
+
+  // 7) testConnection through requestRaw with thinking <think> tag strips think in preview & redacts key on HTTP error
+  const streamApi = createApi({
+    context: () => ({}),
+    async requestRaw(path, options) {
+      assert.equal(path, '/api/backends/chat-completions/generate');
+      assert.equal(options.body.stream, true);
+      assert.ok(options.body.max_tokens >= 1024);
+      return makeStreamResp([
+        'data: {"choices":[{"delta":{"content":"<think>check</think>OK"}}]}\n',
+        'data: [DONE]\n',
+      ]);
+    },
+  });
+  const testRes = await streamApi.testConnection({
+    apiMode: 'custom',
+    apiUrl: 'https://relay.example.com/v1',
+    model: 'gemini-4-hydrogen-单u1M支持工具',
+    temperature: 0.25,
+    maxTokens: 4096,
+    extraBody: '{}',
+  }, 'sk-stream-key');
+  assert.equal(testRes.ok, true);
+  assert.equal(testRes.replyPreview, 'OK');
+
+  const errApi = createApi({
+    context: () => ({}),
+    async requestRaw() {
+      return makeStreamResp([JSON.stringify({ error: { message: 'Invalid key sk-leak-123' } })], {
+        contentType: 'application/json',
+        ok: false,
+        status: 401,
+      });
+    },
+  });
+  const errTest = await errApi.testConnection({
+    apiMode: 'custom',
+    apiUrl: 'https://relay.example.com/v1',
+    model: 'gemini-4-hydrogen',
+    temperature: 0.25,
+    maxTokens: 4096,
+    extraBody: '{}',
+  }, 'sk-leak-123');
+  assert.equal(errTest.ok, false);
+  assert.doesNotMatch(errTest.errorMessage, /sk-leak-123/);
+  assert.match(errTest.hint, /鉴权未通过/);
 });

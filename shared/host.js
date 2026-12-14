@@ -14,16 +14,19 @@ export function createHost() {
     return { key: JSON.stringify([avatar || '', id]), id, name: group?.name || char?.name || c.name2 || '当前故事', avatar,
       characterId: c.characterId, isGroup, messages: c.chat || [], metadata: c.chatMetadata || {}, context: c };
   }
-  async function request(path, options = {}) {
+  async function requestRaw(path, options = {}) {
     const target = new URL(path, location.origin);
     if (target.origin !== location.origin) throw new Error('此接口只接受当前酒馆的地址。');
     const method = options.method || 'POST';
     const body = options.body;
-    const response = await fetch(target, {
+    return fetch(target, {
       ...options, method, credentials: 'same-origin', cache: 'no-store',
       headers: { ...(context()?.getRequestHeaders?.() || { 'Content-Type': 'application/json' }), ...options.headers },
       ...(body === undefined ? {} : { body: typeof body === 'string' || body instanceof Blob || body instanceof FormData ? body : JSON.stringify(body) }),
     });
+  }
+  async function request(path, options = {}) {
+    const response = await requestRaw(path, options);
     if (!response.ok) throw new Error(`酒馆接口返回 HTTP ${response.status}，请检查酒馆是否仍在运行。`);
     if (response.status === 204) return null;
     const data = await response.text();
@@ -64,5 +67,5 @@ export function createHost() {
       worldbook: typeof c.loadWorldInfo === 'function', chat: typeof c.saveMetadata === 'function' || typeof c.saveChat === 'function',
       mainApi: !!c.ChatCompletionService, events: !!c.eventSource, bookshelf: typeof c.selectCharacterById === 'function' };
   }
-  return { context, currentChat, request, on, toast, download, saveMetadata, capabilities };
+  return { context, currentChat, request, requestRaw, on, toast, download, saveMetadata, capabilities };
 }
