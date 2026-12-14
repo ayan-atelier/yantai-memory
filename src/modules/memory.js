@@ -318,7 +318,7 @@ export async function createMemory({ host, store, ui }) {
       const brief = String(message || '整理未完成').replace(/\s+/g, ' ').trim();
       if (autoErrorNotified.get(chatKey) === brief) return;
       autoErrorNotified.set(chatKey, brief);
-      host.toast(`叙事记忆自动整理未完成：${brief.slice(0, 72)}（点开记忆面板可一键测活排查）`, 'warning');
+      host.toast(`记忆插件自动整理未完成：${brief.slice(0, 72)}（点开记忆面板可一键测活排查）`, 'warning');
     },
     onRunSuccess({ chatKey }) {
       if (chatKey) autoErrorNotified.delete(chatKey);
@@ -2570,7 +2570,7 @@ export async function createMemory({ host, store, ui }) {
     const shell = node('div', undefined, 'yt-memory');
     const nav = node('div', undefined, 'yt-memory-tabs');
     nav.setAttribute('role', 'tablist');
-    nav.setAttribute('aria-label', '叙事记忆');
+    nav.setAttribute('aria-label', '记忆插件');
     for (const [key, label, ico] of [
       ['chat', '当前总览', 'compass'],
       ['records', '记忆档案', 'book'],
