@@ -1,7 +1,7 @@
-/* 砚台 · 叙事记忆核心确定性引擎（v0.4.6 · 修复酒馆 OpenAI 词元计数稀疏空洞报错 & 手动直编记忆） */
+/* 砚台 · 叙事记忆核心确定性引擎（v0.4.7 · 修复自定义 API 拉取模型时清空未保存密钥草稿） */
 const JDMCore = (() => {
   'use strict';
-  const VERSION = '0.4.6';
+  const VERSION = '0.4.7';
   const DEFAULT_CHAPTER_SPAN = 24;
   const DEFAULT_MAX_AUTO_TRIM = 3;
   const NON_STORY_TYPES = new Set([

@@ -97,7 +97,11 @@ export function createApi(host) {
           throw new Error(signal.aborted ? '已停止整理；已经发出的请求仍可能由服务商计费。' : '记忆请求超时，旧记录保留。');
         }
         const key = readLocalKey();
-        throw new Error(key ? String(error.message || error).split(key).join('[密钥已隐藏]') : String(error.message || error));
+        let message = key ? String(error.message || error).split(key).join('[密钥已隐藏]') : String(error.message || error);
+        if (payload?.chat_completion_source === 'custom' && !key && /unauthorized|401/i.test(message)) {
+          message += '（检测到当前未保存自定义 API 密钥，请在「整理配置」填入密钥后点击“保存配置”）';
+        }
+        throw new Error(message);
       } finally {
         clearTimeout(timer);
         signal.removeEventListener('abort', abort);

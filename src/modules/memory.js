@@ -192,7 +192,7 @@ export async function createMemory({ host, store, ui }) {
   let pullingModels = false, pulledCustomModels = [];
   let needsSyncAfterPause = false;
   let statusText = '新聊天自动启用记忆，默认每 3 轮归档一次。', statusKind = 'info', injectionText = '等待下一次生成校验注入状态';
-  let allRows = false, draftSettings = null, draftPreset = null;
+  let allRows = false, draftSettings = null, draftPreset = null, draftApiKey = null;
   let recordEditDraft = null;
   let historyPlan = null;
   let renameOpenKey = '', renameDraft = '';
@@ -1336,9 +1336,12 @@ export async function createMemory({ host, store, ui }) {
     urlField.input.addEventListener('input', () => { draftSettings = { ...(draftSettings || {}), apiUrl: urlField.input.value }; });
     controls.apiUrl = urlField.input;
 
-    const keyField = inputField('API 密钥（仅存本地浏览器）', readLocalKey(), 'password');
+    const keyField = inputField('API 密钥（仅存本地浏览器）', draftApiKey !== null ? draftApiKey : readLocalKey(), 'password');
     keyField.input.placeholder = 'sk-...';
     keyField.input.autocomplete = 'off';
+    const syncDraftApiKey = () => { draftApiKey = keyField.input.value; };
+    keyField.input.addEventListener('input', syncDraftApiKey);
+    keyField.input.addEventListener('change', syncDraftApiKey);
     controls.apiKey = keyField.input;
 
     const modelWrap = node('div', undefined, 'yt-field');
@@ -1354,17 +1357,19 @@ export async function createMemory({ host, store, ui }) {
     const pullBtn = button(pullingModels ? '拉取中…' : '拉取模型', action(async () => {
       if (pullingModels) return;
       pullingModels = true;
+      draftSettings = { ...(draftSettings || {}), apiUrl: urlField.input.value, model: modelInput.value };
+      draftApiKey = keyField.input.value;
       try {
         const models = await api.fetchCustomModels(urlField.input.value, keyField.input.value.trim());
         pulledCustomModels = models;
         if (!models.length) {
-          report('连接成功，但服务商未返回公开模型列表，请直接手填模型 ID。');
+          report('连接成功，但服务商未返回公开模型列表，请直接手填模型 ID 后点下方“保存配置”。');
         } else {
           if (!modelInput.value.trim()) {
             modelInput.value = models[0];
             draftSettings = { ...(draftSettings || {}), model: models[0] };
           }
-          report(`已获取 ${models.length} 个可用模型，可在下拉框中点选轻量模型。`, 'success');
+          report(`已获取 ${models.length} 个可用模型，选好模型后请点下方“保存配置”。`, 'success');
         }
       } finally {
         pullingModels = false;
@@ -1440,13 +1445,15 @@ export async function createMemory({ host, store, ui }) {
       };
       for (const key of Object.keys(NUMERIC_FIELDS)) next[key] = controls[key].value;
       const validated = validateConfig(next);
-      if (next.apiMode === 'custom' || controls.apiKey.value.trim() !== readLocalKey()) {
-        writeLocalKey(controls.apiKey.value.trim());
+      const rawKey = controls.apiKey.value.trim();
+      if (next.apiMode === 'custom' || rawKey !== readLocalKey()) {
+        writeLocalKey(rawKey);
       }
       engine.cancel('配置已更新，停止进行中的旧整理。', false);
       await store.updateModule('memory', validated);
       draftSettings = null;
       draftPreset = null;
+      draftApiKey = null;
       const chat = capture();
       if (chat) {
         await engine.serial(async () => {
@@ -1454,7 +1461,11 @@ export async function createMemory({ host, store, ui }) {
           if (loaded.owned) await storage.save(chat, loaded.state, loaded, () => capture()?.key === chat.key);
         });
       }
-      report('配置已保存并立即生效。', 'success');
+      if (next.apiMode === 'custom' && !rawKey) {
+        report('配置已保存，但当前未填写 API 密钥；如使用阿里云/DeepSeek 等需鉴权的接口，请补填密钥后再点保存。', 'error');
+      } else {
+        report('配置已保存并立即生效。', 'success');
+      }
       await refresh({ force: true });
     }), true);
 

@@ -4,6 +4,7 @@ import Engine from '../src/modules/memory/engine.js';
 import C from '../src/modules/memory/core.js';
 import { createStorage } from '../src/modules/memory/storage.js';
 import { prepareHistoryWindow, applyHistoryWindow, HISTORY_IGNORE } from '../src/modules/memory/history-window.js';
+import { createApi, writeLocalKey } from '../src/modules/memory/api.js';
 
 test('automatic run skips leading IF rounds without calling the memory API', async () => {
   const context = {
@@ -440,4 +441,43 @@ test('applyHistoryWindow prevents ST setOpenAIMessages sparse-array holes when a
   assert.equal(oaiMessages.some(x => x === undefined), false, 'oaiMessages MUST be 100% dense with zero undefined sparse holes');
   assert.doesNotThrow(() => oaiMessages.findLastIndex(x => x.role === 'user'));
   assert.equal(oaiMessages.length, 7, 'Floor 0 narrator + Rounds 4-6 (6 messages) = 7 dense messages');
+});
+
+test('createApi custom Unauthorized adds missing-key guidance when local key is empty and masks key when saved', async () => {
+  const prevStorage = globalThis.localStorage;
+  const mem = new Map();
+  globalThis.localStorage = {
+    getItem: k => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v)),
+    removeItem: k => mem.delete(k),
+  };
+  try {
+    const api = createApi({
+      context: () => ({}),
+      async request() {
+        return { error: { message: 'Unauthorized' } };
+      },
+    });
+    const ctrl1 = new AbortController();
+    await assert.rejects(
+      () => api.request({ chat_completion_source: 'custom', model: 'qwen3.7-plus', messages: [] }, ctrl1.signal, 30),
+      /检测到当前未保存自定义 API 密钥/,
+    );
+
+    writeLocalKey('sk-secret-test-999');
+    const api2 = createApi({
+      context: () => ({}),
+      async request() {
+        return { error: { message: 'Unauthorized with sk-secret-test-999' } };
+      },
+    });
+    const ctrl2 = new AbortController();
+    await assert.rejects(
+      () => api2.request({ chat_completion_source: 'custom', model: 'qwen3.7-plus', messages: [] }, ctrl2.signal, 30),
+      err => err.message.includes('[密钥已隐藏]') && !err.message.includes('sk-secret-test-999') && !err.message.includes('检测到当前未保存'),
+    );
+  } finally {
+    if (prevStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevStorage;
+  }
 });
