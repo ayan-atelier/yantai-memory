@@ -1,7 +1,7 @@
-/* 砚台 · 记忆插件核心确定性引擎（v0.5.2 · 流式保活接包升级，兼容思考模型与纯流式中转站） */
+/* 砚台 · 记忆插件核心确定性引擎（v0.5.3 · 兼容 TauriTavern 剥离世界书 extra 字段后的无损自愈恢复） */
 const JDMCore = (() => {
   'use strict';
-  const VERSION = '0.5.2';
+  const VERSION = '0.5.3';
   const MAX_PINNED_FACTS = 24;
   const DEFAULT_CHAPTER_SPAN = 24;
   const DEFAULT_MAX_AUTO_TRIM = 3;

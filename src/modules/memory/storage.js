@@ -55,7 +55,87 @@ export function buildMemoryBookName(chat, { label, existingNames = [] } = {}) {
   return candidate;
 }
 
-export const tagOf = entry => entry?.extra?.[TAG];
+const BODY_MARKER_RE = /^\[YANTAI_MEMORY_BEGIN_([a-z0-9-]+)_([^\]]+)\]/i;
+const BODY_COMMENT_RE = /^砚台记忆\s*[·•]\s*剧情正文/;
+const STATE_COMMENT_RE = /^砚台记忆\s*[·•]\s*内部备份/;
+
+export function normalizeOwnerKey(key) {
+  const raw = String(key ?? '');
+  if (!raw) return '';
+  try {
+    const arr = JSON.parse(raw);
+    if (Array.isArray(arr) && arr.length === 2) {
+      return JSON.stringify([
+        String(arr[0] || ''),
+        String(arr[1] || '').replace(/\.jsonl$/i, ''),
+      ]);
+    }
+  } catch {
+    // ignore non-JSON key
+  }
+  return raw;
+}
+
+function recoverStateTagFromContent(entry) {
+  const content = typeof entry?.content === 'string' ? entry.content.trim() : '';
+  if (!content.startsWith('{') || !content.endsWith('}')) return null;
+  const comment = String(entry?.comment || '').trim();
+  const looksLikeState =
+    STATE_COMMENT_RE.test(comment) ||
+    (content.includes('"schema"') &&
+      content.includes('"owner"') &&
+      content.includes('"revision"') &&
+      content.includes('"history"'));
+  if (!looksLikeState) return null;
+  try {
+    const parsed = C.validateState(JSON.parse(content));
+    return {
+      owner: parsed.owner,
+      kind: 'state',
+      version: parsed.version || C.VERSION,
+      revision: parsed.revision || '',
+      recovered: true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export const tagOf = entry => {
+  const explicit = entry?.extra?.[TAG];
+  if (explicit && typeof explicit === 'object') return explicit;
+  if (!entry || typeof entry !== 'object') return undefined;
+  // Preserve legacy Jingdu entries intact for explicit migration detection
+  if (entry?.extra?.[LEGACY_TAG]) return undefined;
+
+  const recoveredState = recoverStateTagFromContent(entry);
+  if (recoveredState) return recoveredState;
+
+  const content = typeof entry.content === 'string' ? entry.content.trim() : '';
+  const markerMatch = BODY_MARKER_RE.exec(content);
+  if (markerMatch) {
+    return {
+      owner: '',
+      ownerHash: markerMatch[1],
+      kind: 'body',
+      version: C.VERSION,
+      revision: markerMatch[2],
+      recovered: true,
+    };
+  }
+  const comment = String(entry.comment || '').trim();
+  if (BODY_COMMENT_RE.test(comment) && entry.disable === true) {
+    return {
+      owner: '',
+      ownerHash: '',
+      kind: 'body',
+      version: C.VERSION,
+      revision: '',
+      recovered: true,
+    };
+  }
+  return undefined;
+};
 export const legacyTagOf = entry => entry?.extra?.[LEGACY_TAG];
 
 export function parseState(data, legacy = false) {
@@ -231,7 +311,7 @@ export function createStorage(host, configuration, runtime = {}) {
     check(captured);
     const stored = parseState(data);
     const legacy = Object.values(data.entries).some(legacyTagOf);
-    const fork = !!stored && stored.owner !== captured.key;
+    const fork = !!stored && normalizeOwnerKey(stored.owner) !== normalizeOwnerKey(captured.key);
     const metadata = chatMetadata(captured);
     const autoDisabled = metadata?.[AUTO_ENABLE_OPT_OUT] === true;
     const autoLatched = metadata?.[AUTO_ENABLE_OPT_IN] === true;
@@ -256,6 +336,7 @@ export function createStorage(host, configuration, runtime = {}) {
       state,
       fork,
       originalRevision: stored?.revision || '',
+      originalOwner: stored?.owner || '',
       owned: !!stored && !fork,
       legacy,
       autoEnabled,
@@ -389,6 +470,7 @@ export function createStorage(host, configuration, runtime = {}) {
       fork: false,
       owned: true,
       originalRevision: state.revision,
+      originalOwner: state.owner,
       branchLabel: resolveBranchLabel(captured),
       charBooks: characterWorldbooks(captured),
     });
@@ -575,8 +657,17 @@ export function createStorage(host, configuration, runtime = {}) {
       for (let i = list.length - 1; i >= 0; i--) {
         const tag = tagOf(list[i]);
         if (!tag) continue;
+        const ownerMatches = tag.owner
+          ? normalizeOwnerKey(tag.owner) === normalizeOwnerKey(active?.key)
+          : Boolean(
+              tag.ownerHash &&
+              (tag.ownerHash === C.hash(active?.key) ||
+                tag.ownerHash === C.hash(normalizeOwnerKey(active?.key)) ||
+                (view?.state?.owner && tag.ownerHash === C.hash(view.state.owner)) ||
+                (view?.originalOwner && tag.ownerHash === C.hash(view.originalOwner))),
+            );
         if (key !== 'chatLore' || tag.kind !== 'body' || !view?.state.enabled ||
-            tag.owner !== active?.key || tag.revision !== view.state.revision || binding(active) !== view.book || !list[i].content) {
+            !ownerMatches || tag.revision !== view.state.revision || binding(active) !== view.book || !list[i].content) {
           list.splice(i, 1);
         } else {
           const freshBody = renderWorldbookBody(view.state, cfg);

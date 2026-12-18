@@ -169,3 +169,96 @@ test('toggling enabled ON/OFF on 0-round chat never creates empty worldbook unti
     '开场白3·雪夜',
   );
 });
+
+test('v0.5.3 recovers full memory, avoids duplicate books, and injects lore even when TauriTavern strips entry.extra on restart', async () => {
+  const metadata = {};
+  let activeChat = {
+    key: JSON.stringify(['char.png', 'chat-2026']),
+    id: 'chat-2026',
+    name: '周之逸',
+    avatar: 'char.png',
+    characterId: 0,
+    metadata,
+    context: {
+      chatMetadata: metadata,
+      characters: [{ avatar: 'char.png', name: '周之逸', data: { extensions: { world: '' } } }],
+      extensionSettings: {},
+    },
+    messages: [],
+  };
+  const worldBooks = new Map();
+  const host = {
+    context: () => activeChat.context,
+    currentChat: () => activeChat,
+    saveMetadata: async () => {},
+    async request(path, options) {
+      if (path === '/api/worldinfo/get') {
+        return structuredClone(worldBooks.get(options?.body?.name) || { entries: {} });
+      }
+      if (path === '/api/worldinfo/edit') {
+        worldBooks.set(options.body.name, structuredClone(options.body.data));
+        return { ok: true };
+      }
+      if (path === '/api/chats/get') return [{ chat_metadata: structuredClone(metadata) }];
+      throw new Error(`unexpected request: ${path}`);
+    },
+  };
+  const cacheBridge = { worldInfoCache: new Map() };
+  const storage = createStorage(
+    host,
+    () => ({ frequency: 3, autoEnableNewChats: true, historyRounds: 2, depth: 4 }),
+    { context: () => activeChat, alive: () => true, cacheBridge },
+  );
+
+  // First organize & persist memory worldbook using genuine core batch schema
+  const initial = await storage.load(activeChat);
+  const delta = C.validateDelta({
+    events: [{ round: 1, who: ['周之逸', '我'], summary: '两人摊牌并约定次日再谈', where: '公寓', when: '雨夜' }],
+    summary: '两人雨夜摊牌并约定次日再谈，关系进入冷静期。',
+    scene: { when: '雨夜', where: '公寓', who: ['周之逸', '我'], status: '分手后重逢' },
+  }, C.emptyMemory(), [1]);
+  const batch = C.makeBatch(delta, [{ signature: 'sig1' }], 0);
+  const savedState = await storage.save(activeChat, {
+    ...initial.state,
+    enabled: true,
+    history: [batch],
+  }, initial);
+  const bookName = activeChat.metadata.world_info;
+  assert.ok(bookName.startsWith('砚台记忆-周之逸-'));
+
+  // Simulate iOS TauriTavern cold restart stripping non-standard `entry.extra` from every worldbook entry
+  const persisted = worldBooks.get(bookName);
+  for (const entry of Object.values(persisted.entries)) {
+    delete entry.extra;
+  }
+  cacheBridge.worldInfoCache.clear();
+  storage.forget(activeChat.key);
+
+  // Also test `.jsonl` suffix difference on chat id doesn't cause a false fork
+  activeChat = {
+    ...activeChat,
+    id: `${activeChat.id}.jsonl`,
+    key: JSON.stringify([activeChat.avatar, `${activeChat.id}.jsonl`]),
+  };
+
+  const recovered = await storage.load(activeChat);
+  assert.equal(recovered.owned, true, '即使 entry.extra 被 TT 剥离，也应无损认回自有记忆书而非新建重复书');
+  assert.equal(recovered.fork, false, '仅相差 .jsonl 后缀不应误判为分支副本');
+  assert.equal(recovered.state.enabled, true, '重启后启用状态应保持开启而非回退暂停');
+  assert.equal(recovered.state.history.length, 1, '已记轮数与历史记录应 100% 完整找回');
+  assert.equal(recovered.state.revision, savedState.revision);
+
+  // filterLore should still dynamically enable body entry and strip internal JSON state entry even without `extra`
+  const loreEntries = Object.values(persisted.entries).map(e => structuredClone(e));
+  const lores = { globalLore: [], characterLore: [], chatLore: loreEntries, personaLore: [] };
+  storage.filterLore(lores);
+  assert.equal(lores.chatLore.length, 1, 'filterLore 应剔除内部备份 JSON，仅放行剧情正文条目');
+  assert.equal(lores.chatLore[0].disable, false, '剧情正文条目应被动态启用注入');
+  assert.ok(lores.chatLore[0].content.includes('两人摊牌并约定次日再谈'));
+
+  // Subsequent save updates in-place with zero duplicate entries and zero new worldbooks
+  const nextSaved = await storage.save(activeChat, { ...recovered.state, note: '续写备注' }, recovered);
+  assert.equal(worldBooks.size, 1, '续写更新绝不应产生第二本重复记忆书');
+  assert.equal(Object.keys(worldBooks.get(bookName).entries).length, 2, '原位更新正文与备份，不重复叠加条目');
+  assert.equal(nextSaved.note, '续写备注');
+});
