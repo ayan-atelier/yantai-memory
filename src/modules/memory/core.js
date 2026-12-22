@@ -1,7 +1,7 @@
-/* 砚台 · 记忆插件核心确定性引擎（v0.5.3 · 兼容 TauriTavern 剥离世界书 extra 字段后的无损自愈恢复） */
+/* 砚台 · 记忆插件核心确定性引擎（v0.5.4 · 原生兼容 OpenCode Go x-opencode-session 与自建反代自动重试） */
 const JDMCore = (() => {
   'use strict';
-  const VERSION = '0.5.3';
+  const VERSION = '0.5.4';
   const MAX_PINNED_FACTS = 24;
   const DEFAULT_CHAPTER_SPAN = 24;
   const DEFAULT_MAX_AUTO_TRIM = 3;
@@ -2478,7 +2478,104 @@ const JDMCore = (() => {
     return m === 'o1' || m === 'o1-2024-12-17';
   }
 
-  function apiPayload(config, messages, key) {
+  const openCodeLearnedUrls = new Set();
+  const openCodeSessionIds = new Map();
+
+  function safeNormalizeUrl(rawUrl) {
+    const text = String(rawUrl || '').trim();
+    if (!text) return '';
+    try {
+      return normalizeApiUrl(text);
+    } catch {
+      return text;
+    }
+  }
+
+  function normalizeOpenCodeUrlKey(rawUrl) {
+    const clean = safeNormalizeUrl(rawUrl);
+    if (!clean) return '';
+    try {
+      const u = new URL(clean);
+      return `${u.origin.toLowerCase()}${u.pathname.replace(/\/+$/, '').toLowerCase()}`;
+    } catch {
+      return clean.toLowerCase();
+    }
+  }
+
+  function isOpenCodeEndpoint(rawUrl) {
+    const clean = safeNormalizeUrl(rawUrl);
+    if (!clean) return false;
+    try {
+      const host = new URL(clean).hostname.toLowerCase();
+      return host === 'opencode.ai' || host.endsWith('.opencode.ai');
+    } catch {
+      return /(?:^|\/|\.)opencode\.ai(?:\/|:|$)/i.test(clean);
+    }
+  }
+
+  function isMissingOpenCodeSessionError(text) {
+    return /x-opencode-session|MissingSessionID/i.test(String(text || ''));
+  }
+
+  function markOpenCodeSessionRequired(rawUrl) {
+    const key = normalizeOpenCodeUrlKey(rawUrl);
+    if (key) openCodeLearnedUrls.add(key);
+  }
+
+  function getOpenCodeSessionId(sessionKey = 'default') {
+    const key = String(sessionKey || 'default').trim() || 'default';
+    if (!openCodeSessionIds.has(key)) {
+      let id = '';
+      try {
+        if (typeof globalThis.crypto?.randomUUID === 'function') {
+          id = `ses_${globalThis.crypto.randomUUID().replace(/-/g, '')}`;
+        }
+      } catch {
+        // fall through
+      }
+      if (!id) {
+        id = `ses_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+      }
+      openCodeSessionIds.set(key, id);
+    }
+    return openCodeSessionIds.get(key);
+  }
+
+  function needsOpenCodeSessionHeader(rawUrl, forceOpenCodeSession = false) {
+    if (forceOpenCodeSession) return true;
+    if (isOpenCodeEndpoint(rawUrl)) return true;
+    const key = normalizeOpenCodeUrlKey(rawUrl);
+    return Boolean(key && openCodeLearnedUrls.has(key));
+  }
+
+  function mergeOpenCodeSessionHeader(existingHeaders, rawUrl, { sessionKey = '', forceOpenCodeSession = false } = {}) {
+    const raw = typeof existingHeaders === 'string' ? existingHeaders : '';
+    if (!needsOpenCodeSessionHeader(rawUrl, forceOpenCodeSession)) return raw;
+    if (/(?:^|\n|\{|,)\s*["']?x-opencode-session["']?\s*:/i.test(raw)) return raw;
+    const urlKey = normalizeOpenCodeUrlKey(rawUrl);
+    const sid = getOpenCodeSessionId(sessionKey || urlKey || 'opencode');
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (isObject(parsed)) return JSON.stringify({ ...parsed, 'x-opencode-session': sid });
+      } catch {
+        // fall through to YAML append
+      }
+    }
+    return trimmed ? `${trimmed}\nx-opencode-session: ${sid}` : `x-opencode-session: ${sid}`;
+  }
+
+  function buildCustomHeadersJson(rawUrl, key, { sessionKey = '', forceOpenCodeSession = false } = {}) {
+    const headers = { Authorization: key ? `Bearer ${key}` : '' };
+    if (needsOpenCodeSessionHeader(rawUrl, forceOpenCodeSession)) {
+      const urlKey = normalizeOpenCodeUrlKey(rawUrl);
+      headers['x-opencode-session'] = getOpenCodeSessionId(sessionKey || urlKey || 'opencode');
+    }
+    return JSON.stringify(headers);
+  }
+
+  function apiPayload(config, messages, key, options = {}) {
     const model = String(config.model || '').trim();
     if (!model) throw new Error('请先填写或拉取选择记忆模型名称。');
     let extra;
@@ -2491,15 +2588,16 @@ const JDMCore = (() => {
     extra = Object.fromEntries(Object.entries(extra).filter(([, v]) => v !== null));
 
     const safeMaxTokens = Math.max(512, Math.min(32768, Number(config.maxTokens) || 8192));
+    const customUrl = normalizeApiUrl(config.apiUrl);
     const payload = {
       chat_completion_source: 'custom',
-      custom_url: normalizeApiUrl(config.apiUrl),
+      custom_url: customUrl,
       model,
       messages,
       stream: !isStreamUnsupported(model),
       n: 1,
       max_tokens: safeMaxTokens,
-      custom_include_headers: JSON.stringify({ Authorization: key ? `Bearer ${key}` : '' }),
+      custom_include_headers: buildCustomHeadersJson(customUrl, key, options),
       custom_include_body: JSON.stringify(extra),
       custom_exclude_body: JSON.stringify(remove),
     };
@@ -2562,6 +2660,12 @@ const JDMCore = (() => {
     validateAssistantOutput,
     safeText,
     normalizeApiUrl,
+    isOpenCodeEndpoint,
+    isMissingOpenCodeSessionError,
+    markOpenCodeSessionRequired,
+    getOpenCodeSessionId,
+    mergeOpenCodeSessionHeader,
+    buildCustomHeadersJson,
     isTemperatureUnsupported,
     apiPayload,
   };

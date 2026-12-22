@@ -313,6 +313,16 @@ export function diagnoseApiError(rawMessage, config = {}, hasKey = true) {
 export function createApi(host) {
   const api = {
     async payload(config, messages, options = {}) {
+      const buildMainPayload = async () => {
+        const built = await MainAPI.build(host.context(), config, messages, globalThis.SillyTavern?.libs?.yaml?.parse);
+        if (built?.chat_completion_source === 'custom') {
+          const chatKey = typeof host.context?.()?.getCurrentChatId === 'function' ? String(host.context().getCurrentChatId() || '') : '';
+          built.custom_include_headers = C.mergeOpenCodeSessionHeader(built.custom_include_headers, built.custom_url, {
+            sessionKey: `mem:${chatKey || built.custom_url || 'default'}`,
+          });
+        }
+        return built;
+      };
       if (config.apiMode === 'st_mate_aux') {
         const stMate = getStMateHandle();
         if (stMate) {
@@ -324,13 +334,14 @@ export function createApi(host) {
           };
         }
         // Graceful fallback if SillyTavern 伴侣 is not installed or disabled
-        return MainAPI.build(host.context(), config, messages, globalThis.SillyTavern?.libs?.yaml?.parse);
+        return buildMainPayload();
       }
       if (config.apiMode === 'main') {
-        return MainAPI.build(host.context(), config, messages, globalThis.SillyTavern?.libs?.yaml?.parse);
+        return buildMainPayload();
       }
       const key = options.apiKeyOverride !== undefined ? String(options.apiKeyOverride || '').trim() : readLocalKey();
-      return C.apiPayload(config, messages, key);
+      const chatKey = typeof host.context?.()?.getCurrentChatId === 'function' ? String(host.context().getCurrentChatId() || '') : '';
+      return C.apiPayload(config, messages, key, { sessionKey: `mem:${chatKey || config.apiUrl || 'default'}` });
     },
 
     async request(payload, signal, timeoutSeconds, options = {}) {
@@ -357,18 +368,50 @@ export function createApi(host) {
       const abort = () => controller.abort();
       signal.addEventListener('abort', abort, { once: true });
       const timer = setTimeout(abort, timeoutSeconds * 1000);
-      try {
-        if (signal.aborted) throw new Error('请求已停止。');
+      const executeOnce = async reqPayload => {
         if (typeof host.requestRaw === 'function') {
-          const response = await host.requestRaw('/api/backends/chat-completions/generate', { body: payload, signal: controller.signal });
+          const response = await host.requestRaw('/api/backends/chat-completions/generate', { body: reqPayload, signal: controller.signal });
           return await readCompletionResponse(response, host.context(), controller.signal);
         }
-        const data = await host.request('/api/backends/chat-completions/generate', { body: payload, signal: controller.signal });
+        const data = await host.request('/api/backends/chat-completions/generate', { body: reqPayload, signal: controller.signal });
         if (typeof data === 'string') {
           const sse = parseSseText(data);
           if (sse.sawSseData) return finalizeSseResult(sse);
         }
         return extractText(data, host.context());
+      };
+
+      const buildRetryPayloadWithOpenCode = () => {
+        C.markOpenCodeSessionRequired(payload.custom_url);
+        const chatKey = typeof host.context?.()?.getCurrentChatId === 'function' ? String(host.context().getCurrentChatId() || '') : '';
+        return {
+          ...payload,
+          custom_include_headers: C.mergeOpenCodeSessionHeader(payload.custom_include_headers, payload.custom_url, {
+            forceOpenCodeSession: true,
+            sessionKey: `mem:${chatKey || payload.custom_url || 'default'}`,
+          }),
+        };
+      };
+
+      try {
+        if (signal.aborted) throw new Error('请求已停止。');
+        let resultText;
+        try {
+          resultText = await executeOnce(payload);
+        } catch (firstErr) {
+          if (payload?.chat_completion_source === 'custom' && !controller.signal.aborted && C.isMissingOpenCodeSessionError(firstErr?.message || firstErr)) {
+            resultText = await executeOnce(buildRetryPayloadWithOpenCode());
+          } else {
+            throw firstErr;
+          }
+        }
+        if (payload?.chat_completion_source === 'custom' && !controller.signal.aborted && C.isMissingOpenCodeSessionError(resultText)) {
+          resultText = await executeOnce(buildRetryPayloadWithOpenCode());
+        }
+        if (C.isMissingOpenCodeSessionError(resultText)) {
+          throw new Error(String(resultText || '').trim());
+        }
+        return resultText;
       } catch (error) {
         if (controller.signal.aborted) {
           throw new Error(signal.aborted ? '已停止整理；已经发出的请求仍可能由服务商计费。' : '记忆请求超时，旧记录保留。');
@@ -449,7 +492,7 @@ export function createApi(host) {
         body: {
           chat_completion_source: 'custom',
           custom_url: normalizedUrl,
-          custom_include_headers: JSON.stringify({ Authorization: apiKey ? `Bearer ${apiKey}` : '' }),
+          custom_include_headers: C.buildCustomHeadersJson(normalizedUrl, apiKey),
         },
       });
       const rawList = Array.isArray(data?.data)

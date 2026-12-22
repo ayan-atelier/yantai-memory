@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import C from '../src/modules/memory/core.js';
+import { createApi } from '../src/modules/memory/api.js';
 
 const msg = (mes, is_user, name = is_user ? 'User' : 'Char') => ({ mes, is_user, name, is_system: false });
 
@@ -606,4 +607,79 @@ test('v0.5.0 AI revision proposal parses self-healed diff, supports selective ap
   const memUndone = C.materialize(undone);
   assert.equal(memUndone.pinnedFacts.length, 1);
   assert.equal(memUndone.events.find(e => e.round === 1)?.description, '两人在书房激烈决裂。');
+});
+
+test('v0.5.4 OpenCode Go native support: auto x-opencode-session injection & proxy 1-shot retry preserving auth', async () => {
+  assert.equal(C.VERSION, '0.5.4');
+  assert.equal(C.isOpenCodeEndpoint('https://opencode.ai/zen/go/v1'), true);
+  assert.equal(C.isOpenCodeEndpoint('https://api.openai.com/v1'), false);
+  assert.equal(C.isMissingOpenCodeSessionError('[API 错误] Request is missing x-opencode-session and cannot be'), true);
+
+  // 1) Official OpenCode Go endpoint auto-includes x-opencode-session alongside Authorization
+  const ocPayload = C.apiPayload(
+    { apiUrl: 'https://opencode.ai/zen/go/v1', model: 'glm-5', maxTokens: 2048, temperature: 0.2, extraBody: '{}' },
+    [{ role: 'user', content: 'hi' }],
+    'sk-oc-secret',
+    { sessionKey: 'mem:chat-1' },
+  );
+  const ocHeaders = JSON.parse(ocPayload.custom_include_headers);
+  assert.equal(ocHeaders.Authorization, 'Bearer sk-oc-secret');
+  assert.match(ocHeaders['x-opencode-session'], /^ses_/);
+
+  // 2) Normal custom endpoint stays completely untouched
+  const normalPayload = C.apiPayload(
+    { apiUrl: 'https://normal-relay.example.com/v1', model: 'gpt-4o-mini', maxTokens: 2048, temperature: 0.2, extraBody: '{}' },
+    [{ role: 'user', content: 'hi' }],
+    'sk-normal',
+  );
+  const normalHeaders = JSON.parse(normalPayload.custom_include_headers);
+  assert.deepEqual(normalHeaders, { Authorization: 'Bearer sk-normal' });
+
+  // 3) mergeOpenCodeSessionHeader preserves existing JSON Authorization & YAML headers
+  const mergedJson = JSON.parse(
+    C.mergeOpenCodeSessionHeader('{"Authorization":"Bearer sk-keep"}', 'https://proxy-a.example.com/v1', {
+      forceOpenCodeSession: true,
+      sessionKey: 'mem:merge-json',
+    }),
+  );
+  assert.equal(mergedJson.Authorization, 'Bearer sk-keep');
+  assert.match(mergedJson['x-opencode-session'], /^ses_/);
+
+  const mergedYaml = C.mergeOpenCodeSessionHeader('X-Trace: 1', 'https://proxy-a.example.com/v1', {
+    forceOpenCodeSession: true,
+    sessionKey: 'mem:merge-yaml',
+  });
+  assert.match(mergedYaml, /^X-Trace: 1\nx-opencode-session: ses_/);
+
+  // 4) createApi.testConnection against a custom OpenCode proxy returning ZaKa's exact inline "[API 错误]" text:
+  //    auto-learns URL, retries once with x-opencode-session AND preserves Bearer Authorization!
+  const calls = [];
+  const api = createApi({
+    context: () => ({ getCurrentChatId: () => 'zaka-chat-1' }),
+    request: async (_endpoint, { body }) => {
+      calls.push(body);
+      const h = JSON.parse(body.custom_include_headers || '{}');
+      if (!h['x-opencode-session']) {
+        return { choices: [{ message: { content: '[API 错误] Request is missing x-opencode-session and cannot be' } }] };
+      }
+      assert.equal(h.Authorization, 'Bearer sk-zaka-key');
+      return { choices: [{ message: { content: 'OK' } }] };
+    },
+  });
+  const res = await api.testConnection(
+    {
+      apiMode: 'custom',
+      apiUrl: 'https://zaka-opencode-proxy.example.com/v1',
+      model: 'kimi-k2.5',
+      maxTokens: 2048,
+      temperature: 0.2,
+      timeoutSeconds: 60,
+      extraBody: '{}',
+    },
+    'sk-zaka-key',
+  );
+  assert.equal(res.ok, true);
+  assert.equal(res.replyPreview, 'OK');
+  assert.equal(calls.length, 2);
+  assert.match(JSON.parse(calls[1].custom_include_headers)['x-opencode-session'], /^ses_/);
 });
