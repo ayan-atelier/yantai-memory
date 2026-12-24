@@ -688,7 +688,7 @@ test('v0.5.5 matchesRoundPrefix verifies round prefix identically to roundsFrom 
   const fs = await import('node:fs');
   const manifest = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
   assert.equal(C.VERSION, manifest.version);
-  assert.equal(C.VERSION, '0.5.5');
+  assert.equal(C.VERSION, '0.5.6');
   const raw = [
     { mes: '开场白', is_user: false, name: '宋仲庭', is_system: false },
     { mes: '欢迎提示', is_user: false, name: 'System', is_system: true, extra: { type: 'welcome' } },

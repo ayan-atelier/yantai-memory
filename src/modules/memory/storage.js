@@ -794,11 +794,20 @@ export function createStorage(host, configuration, runtime = {}) {
     const view = active ? confirmed.get(active.key) : null;
     const cfg = configuration();
     const targetDepth = effectiveWorldbookDepth(cfg);
-    for (const key of ['globalLore', 'characterLore', 'chatLore', 'personaLore']) {
+    const activeBinding = binding(active);
+    const canInject = Boolean(view?.state.enabled && activeBinding && activeBinding === view.book);
+    let injectedBody = false;
+
+    // 优先处理 chatLore，确保聊天世界书正常存在时仅启用 chatLore 内的那一份；
+    // 若玩家不慎把当前聊天的记忆世界书同时勾进了全局/角色世界书，酒馆原生 getChatLore() 会跳过该书、
+    // 转而将其放入 globalLore/characterLore —— 此时只要 world 名、owner 与 revision 全部严格匹配当前聊天，
+    // 仍允许安全动态启用一次，同时对其他聊天的记忆书保持 100% 隔离绝不串线。
+    for (const key of ['chatLore', 'globalLore', 'characterLore', 'personaLore']) {
       const list = lores?.[key];
       if (!Array.isArray(list)) continue;
       for (let i = list.length - 1; i >= 0; i--) {
-        const tag = tagOf(list[i]);
+        const entry = list[i];
+        const tag = tagOf(entry);
         if (!tag) continue;
         const ownerMatches = tag.owner
           ? normalizeOwnerKey(tag.owner) === normalizeOwnerKey(active?.key)
@@ -809,12 +818,21 @@ export function createStorage(host, configuration, runtime = {}) {
                 (view?.state?.owner && tag.ownerHash === C.hash(view.state.owner)) ||
                 (view?.originalOwner && tag.ownerHash === C.hash(view.originalOwner))),
             );
-        if (key !== 'chatLore' || tag.kind !== 'body' || !view?.state.enabled ||
-            !ownerMatches || tag.revision !== view.state.revision || binding(active) !== view.book || !list[i].content) {
+        const worldMatches = key === 'chatLore' || !entry?.world || entry.world === view?.book;
+        const eligible =
+          !injectedBody &&
+          canInject &&
+          worldMatches &&
+          tag.kind === 'body' &&
+          ownerMatches &&
+          tag.revision === view.state.revision &&
+          Boolean(entry?.content);
+        if (!eligible) {
           list.splice(i, 1);
         } else {
+          injectedBody = true;
           const freshBody = renderWorldbookBody(view.state, cfg);
-          list[i] = { ...C.clone(list[i]), content: freshBody || list[i].content, depth: targetDepth, disable: false };
+          list[i] = { ...C.clone(entry), content: freshBody || entry.content, depth: targetDepth, disable: false };
         }
       }
     }

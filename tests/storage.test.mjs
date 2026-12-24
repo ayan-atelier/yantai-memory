@@ -432,3 +432,83 @@ test('v0.5.5 heavy chats and mobile/TauriTavern skip megabyte /api/chats/get rea
   assert.equal(renamed.book, '砚台记忆-宋仲庭-重逢线');
   assert.equal(chatsGetCalls, 0, '长聊天改名同样不应整包拉回 /api/chats/get');
 });
+
+test('v0.5.6 filterLore injects active chat memory even if user also enabled it in Global World Info, while strictly blocking cross-chat leaks', async () => {
+  const metadata = {};
+  let activeChat = {
+    key: JSON.stringify(['daoyuan.png', 'chat-daoyuan-1']),
+    id: 'chat-daoyuan-1',
+    name: '《道渊》v5.7.1',
+    avatar: 'daoyuan.png',
+    characterId: 0,
+    metadata,
+    context: {
+      chatMetadata: metadata,
+      characters: [{ avatar: 'daoyuan.png', name: '《道渊》v5.7.1', data: { extensions: { world: '' } } }],
+      extensionSettings: {},
+    },
+    messages: [],
+  };
+  const worldBooks = new Map();
+  const host = {
+    context: () => activeChat.context,
+    currentChat: () => activeChat,
+    saveMetadata: async () => {},
+    async request(path, options) {
+      if (path === '/api/worldinfo/get') return structuredClone(worldBooks.get(options?.body?.name) || { entries: {} });
+      if (path === '/api/worldinfo/edit') {
+        worldBooks.set(options.body.name, structuredClone(options.body.data));
+        return { ok: true };
+      }
+      if (path === '/api/chats/get') return [{ chat_metadata: structuredClone(metadata) }];
+      throw new Error(`unexpected request: ${path}`);
+    },
+  };
+  const cacheBridge = { worldInfoCache: new Map() };
+  const storage = createStorage(host, () => ({ frequency: 3, autoEnableNewChats: true, historyRounds: 2, depth: 4 }), {
+    context: () => activeChat,
+    lightContext: () => activeChat,
+    alive: () => true,
+    cacheBridge,
+  });
+
+  const initial = await storage.load(activeChat);
+  const delta = C.validateDelta({
+    events: [{ round: 1, who: ['主角', '道渊'], summary: '在灵渊崖底结下契约', where: '灵渊崖', when: '初秋' }],
+    summary: '主角在灵渊崖底结下契约。',
+    scene: { when: '初秋', where: '灵渊崖', who: ['主角', '道渊'], status: '刚结契' },
+  }, C.emptyMemory(), [1]);
+  const batch = C.makeBatch(delta, [{ signature: 'sig-dy-1' }], 0);
+  await storage.save(activeChat, { ...initial.state, enabled: true, history: [batch] }, initial);
+
+  const bookName = activeChat.metadata.world_info;
+  const persistedEntries = Object.values(worldBooks.get(bookName).entries).map(e => ({ ...structuredClone(e), world: bookName }));
+
+  // Case 1: User accidentally ticked `bookName` in Global World Info -> ST skips getChatLore() -> chatLore=[], globalLore=persistedEntries
+  const loresGlobalDup = { globalLore: structuredClone(persistedEntries), characterLore: [], chatLore: [], personaLore: [] };
+  storage.filterLore(loresGlobalDup);
+  assert.equal(loresGlobalDup.globalLore.length, 1, '误勾全局世界书时仍应为本聊天放行唯一剧情正文条目并剔除内部备份');
+  assert.equal(loresGlobalDup.globalLore[0].disable, false, '应动态启用剧情正文条目');
+  assert.ok(loresGlobalDup.globalLore[0].content.includes('在灵渊崖底结下契约'));
+
+  // Case 2: Both chatLore and globalLore somehow have copies -> ONLY chatLore activates, globalLore copy is stripped (no duplicate injection!)
+  const loresBoth = { globalLore: structuredClone(persistedEntries), characterLore: [], chatLore: structuredClone(persistedEntries), personaLore: [] };
+  storage.filterLore(loresBoth);
+  assert.equal(loresBoth.chatLore.length, 1);
+  assert.equal(loresBoth.chatLore[0].disable, false);
+  assert.equal(loresBoth.globalLore.length, 0, 'chatLore 已启用时必须剔除 globalLore 中的重复副本');
+
+  // Case 3: User switches to another chat -> globalLore copy MUST be 100% stripped (zero cross-chat leak!)
+  activeChat = {
+    ...activeChat,
+    key: JSON.stringify(['other.png', 'chat-other-9']),
+    id: 'chat-other-9',
+    name: '别的卡',
+    avatar: 'other.png',
+    metadata: {},
+    context: { ...activeChat.context, chatMetadata: {} },
+  };
+  const loresOtherChat = { globalLore: structuredClone(persistedEntries), characterLore: [], chatLore: [], personaLore: [] };
+  storage.filterLore(loresOtherChat);
+  assert.equal(loresOtherChat.globalLore.length, 0, '切到其他聊天时必须 100% 拦截全局中的旧记忆书，绝不串线');
+});
