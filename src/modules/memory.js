@@ -1,7 +1,14 @@
 import C from './memory/core.js';
 import Engine from './memory/engine.js';
 import DEFAULT_PRESET from './memory/preset.js';
-import { createStorage, parseState, marker, isConstrainedMobileRuntime } from './memory/storage.js';
+import {
+  createStorage,
+  parseState,
+  marker,
+  effectiveWorldbookDepth,
+  renderWorldbookBody,
+  isConstrainedMobileRuntime,
+} from './memory/storage.js';
 import { createApi, MainAPI, getStMateHandle, readLocalKey, writeLocalKey } from './memory/api.js';
 import { prepareHistoryWindow, applyHistoryWindow, historyWindowStatus } from './memory/history-window.js';
 import { createSyncGate } from './memory/sync-gate.js';
@@ -110,6 +117,37 @@ const SVG_ICONS = Object.freeze({
   shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
   arrowRight: '<line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/>',
 });
+
+const FALLBACK_PROMPT_ID = 'yantai_memory_body';
+
+export function diagnoseMissingMemory(gen = null, hasLoreHook = true) {
+  if (!hasLoreHook && !gen?.fallbackInjected) {
+    return '最近校验未检测到记忆块：当前酒馆缺少世界书动态加载钩子且兜底直注未就绪，建议升级酒馆至 1.13.2+。';
+  }
+  if (hasLoreHook && !gen?.loreHookSeen) {
+    return '最近校验未检测到记忆块：本次发送未触发酒馆世界书加载事件（可能被第三方脚本接管发送链路或酒馆版本较旧）。';
+  }
+  if (gen?.loreHookSeen && !gen?.loreInjected) {
+    switch (gen.loreRejectReason) {
+      case 'book_not_in_lores':
+        return '最近校验未检测到记忆块：本聊天记忆世界书未进入酒馆扫描列表，请检查聊天世界书绑定。';
+      case 'binding_mismatch':
+        return '最近校验未检测到记忆块：当前聊天绑定的世界书已变更，请刷新记忆面板重新对齐。';
+      case 'owner_mismatch':
+      case 'revision_mismatch':
+        return '最近校验未检测到记忆块：世界书缓存与当前记忆版本不一致，刷新酒馆后重试即可恢复。';
+      default:
+        return '最近校验未检测到记忆块：记忆正文未能动态启用，请检查本聊天记忆开关与世界书绑定。';
+    }
+  }
+  if (gen?.loreInjected && !gen?.wiHadMemory) {
+    return '最近校验未检测到记忆块：记忆正文已启用但未通过酒馆世界书扫描（请检查世界书预算、触发过滤或第三方世界书脚本）。';
+  }
+  if (gen?.wiHadMemory || gen?.fallbackInjected) {
+    return '最近校验未检测到记忆块：记忆已激活但在最终提示词中丢失（可能被正则、预设/角色脚本或总上下文上限裁掉）。';
+  }
+  return '最近校验未检测到记忆块，请检查世界书预算或总上下文上限。';
+}
 
 function node(tag, text, className) {
   const el = document.createElement(tag);
@@ -2631,12 +2669,69 @@ export async function createMemory({ host, store, ui }) {
     }
   }
 
+  function hasLoreEntriesHook() {
+    const c = host.context();
+    const types = c?.eventTypes || c?.event_types;
+    return Boolean(types?.WORLDINFO_ENTRIES_LOADED || types?.WORLDINFO_SORTING);
+  }
+
+  function clearFallbackPrompt() {
+    const c = host.context();
+    if (typeof c?.setExtensionPrompt !== 'function') return;
+    const inChat = c.extensionPromptTypes?.IN_CHAT ?? 1;
+    try { c.setExtensionPrompt(FALLBACK_PROMPT_ID, '', inChat, 0, false, 0); } catch { /* ignore */ }
+  }
+
+  function syncFallbackPrompt(current, loaded) {
+    if (hasLoreEntriesHook()) {
+      clearFallbackPrompt();
+      return false;
+    }
+    const c = host.context();
+    if (typeof c?.setExtensionPrompt !== 'function' || !current || !loaded?.state?.enabled || storage.binding(current) !== loaded.book) {
+      clearFallbackPrompt();
+      return false;
+    }
+    const cfg = config();
+    const freshBody = renderWorldbookBody(loaded.state, cfg);
+    if (!freshBody) {
+      clearFallbackPrompt();
+      return false;
+    }
+    const inChat = c.extensionPromptTypes?.IN_CHAT ?? 1;
+    const targetDepth = effectiveWorldbookDepth(cfg);
+    try {
+      c.setExtensionPrompt(FALLBACK_PROMPT_ID, freshBody, inChat, targetDepth, false, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   cleanups.push(host.on('GENERATION_STARTED', (type, _options, dryRun) => {
     if (!dryRun) requireGenerationReady();
-    if (dryRun || ['quiet', 'impersonate'].includes(type)) return;
+    if (dryRun) return;
+    if (['quiet', 'impersonate'].includes(type)) {
+      if (!generation) clearFallbackPrompt();
+      return;
+    }
+    clearFallbackPrompt();
     historyPlan = null;
     const start = host.currentChat();
-    generation = { key: start?.key, type, stopped: false, before: completionFingerprint(start?.messages) };
+    generation = {
+      key: start?.key,
+      type,
+      stopped: false,
+      before: completionFingerprint(start?.messages),
+      intercepted: false,
+      loreHookSeen: false,
+      loreInjected: false,
+      loreRejectReason: '',
+      fallbackInjected: false,
+      wiActivated: false,
+      wiHadMemory: false,
+      promptVerified: false,
+    };
     gate.cancelScheduled();
     if (['regenerate', 'swipe'].includes(type)) engine.cancel('正在重新生成，停止上一版回复的整理。', false);
   }));
@@ -2651,10 +2746,16 @@ export async function createMemory({ host, store, ui }) {
         memoryDirty = false;
       });
     } catch (error) { report(error.message, 'error'); }
+    const current = lightChat();
+    const loaded = current && storage.confirmed.get(current.key);
+    if (generation && !generation.stopped && current && generation.key === current.key) {
+      generation.fallbackInjected = syncFallbackPrompt(current, loaded);
+    }
   }));
 
   cleanups.push(host.on('GENERATION_STOPPED', () => {
     historyPlan = null;
+    clearFallbackPrompt();
     if (generation) generation.stopped = true;
     gate.cancelScheduled();
   }));
@@ -2663,6 +2764,7 @@ export async function createMemory({ host, store, ui }) {
     const finished = generation;
     generation = null;
     historyPlan = null;
+    clearFallbackPrompt();
     if (!finished || finished.stopped || finished.key !== lightChat()?.key) return;
     gate.cancelScheduled();
     const settleMs = isConstrainedMobileRuntime() ? 2400 : 900;
@@ -2698,6 +2800,7 @@ export async function createMemory({ host, store, ui }) {
     revisionProposal = null;
     revisionInstructionDraft = '';
     historyPlan = null;
+    clearFallbackPrompt();
     renameOpenKey = '';
     renameDraft = '';
     recordEditDraft = null;
@@ -2719,19 +2822,47 @@ export async function createMemory({ host, store, ui }) {
     });
   }));
 
-  cleanups.push(host.on('WORLDINFO_ENTRIES_LOADED', storage.filterLore));
+  const handleLoreEntriesLoaded = lores => {
+    const trace = storage.filterLore(lores);
+    if (generation && !generation.stopped && generation.key === lightChat()?.key) {
+      generation.loreHookSeen = true;
+      generation.loreInjected = Boolean(trace?.injected);
+      generation.loreRejectReason = trace?.rejectReason || '';
+    }
+  };
+  cleanups.push(host.on('WORLDINFO_ENTRIES_LOADED', handleLoreEntriesLoaded));
+  const hostEventTypes = host.context()?.eventTypes || host.context()?.event_types;
+  if (hostEventTypes?.WORLDINFO_SORTING && hostEventTypes.WORLDINFO_SORTING !== hostEventTypes.WORLDINFO_ENTRIES_LOADED) {
+    cleanups.push(host.on('WORLDINFO_SORTING', handleLoreEntriesLoaded));
+  }
 
   cleanups.push(host.on('WORLD_INFO_ACTIVATED', entries => {
     if (gate.paused()) return;
     const current = lightChat(), loaded = current && storage.confirmed.get(current.key);
     if (!alive || generation?.stopped || !loaded?.state.enabled || storage.binding(current) !== loaded.book) return;
-    applyHistoryWindow(historyPlan, entries, current.key, loaded.state.revision);
+    const beginMark = marker(current.key, loaded.state.revision);
+    const endMark = marker(current.key, loaded.state.revision, true);
+    const hasMemoryEntry = Array.isArray(entries) && entries.some(
+      e => !e?.disable && typeof e?.content === 'string' && e.content.includes(beginMark) && e.content.includes(endMark),
+    );
+    if (generation && generation.key === current.key) {
+      generation.wiActivated = true;
+      if (hasMemoryEntry) generation.wiHadMemory = true;
+    }
+    applyHistoryWindow(historyPlan, entries, current.key, loaded.state.revision, {
+      allowFallback: Boolean(generation && generation.key === current.key && generation.fallbackInjected),
+    });
   }));
 
   cleanups.push(host.on('CHAT_COMPLETION_PROMPT_READY', ({ chat, dryRun } = {}) => {
     if (!dryRun) requireGenerationReady();
     const current = lightChat(), loaded = current && storage.confirmed.get(current.key);
     if (dryRun || !Array.isArray(chat)) return;
+    // 仅校验主聊天生成，严格忽略 MVU / 时序校对 / 小手机等脚本发起的后台 generateRaw / quiet 副请求，
+    // 防止不带世界书的副请求把主聊天正常的注入校验结果误覆写成「未检测到记忆块」。
+    if (!generation || generation.stopped || !current || generation.key !== current.key) return;
+    if (generation.promptVerified) return;
+    if (!generation.intercepted && !generation.loreHookSeen && !generation.wiActivated && !generation.fallbackInjected) return;
     const text = chat.map(m => typeof m.content === 'string' ? m.content : JSON.stringify(m.content)).join('\n');
     if (historyPlan?.applied && (!loaded?.state.enabled || current?.key !== historyPlan.owner ||
         loaded.state.revision !== historyPlan.revision || storage.binding(current) !== loaded.book ||
@@ -2746,12 +2877,14 @@ export async function createMemory({ host, store, ui }) {
     if (!loaded?.state.enabled || (!curMem?.through && !hasPinned)) return;
     const found = text.includes(marker(current.key, loaded.state.revision)) && text.includes(marker(current.key, loaded.state.revision, true));
     if (found) {
+      generation.promptVerified = true;
       const parts = [];
       if (curMem.through > 0) parts.push(`前 ${curMem.through} 轮记忆`);
       if (hasPinned) parts.push(`${curMem.pinnedFacts.length} 条置顶铁律`);
-      injectionText = `最近校验：已携带${parts.join('与')}。${historyWindowStatus(historyPlan)}`;
+      const via = generation.fallbackInjected ? '（旧版酒馆兼容直注）' : '';
+      injectionText = `最近校验：已携带${parts.join('与')}${via}。${historyWindowStatus(historyPlan)}`;
     } else {
-      injectionText = '最近校验未检测到记忆块，请检查世界书预算或总上下文上限。';
+      injectionText = diagnoseMissingMemory(generation, hasLoreEntriesHook());
     }
     const display = target?.querySelector('.yt-memory-injection');
     if (display) display.textContent = injectionText;
@@ -2771,6 +2904,12 @@ export async function createMemory({ host, store, ui }) {
       requireGenerationReady();
       historyPlan = null;
       const current = capture(), loaded = current && storage.confirmed.get(current.key);
+      if (generation && !generation.stopped && current && generation.key === current.key) {
+        generation.intercepted = true;
+        if (!hasLoreEntriesHook() && !generation.fallbackInjected) {
+          generation.fallbackInjected = syncFallbackPrompt(current, loaded);
+        }
+      }
       if (!alive || host.context()?.mainApi !== 'openai' || !generation || generation.stopped ||
           generation.key !== current?.key || !loaded?.owned || !loaded.state.enabled ||
           storage.binding(current) !== loaded.book || typeof host.context()?.stopGeneration !== 'function') return;
@@ -2788,6 +2927,7 @@ export async function createMemory({ host, store, ui }) {
     destroy() {
       alive = false;
       historyPlan = null;
+      clearFallbackPrompt();
       renderVersion++;
       gate.destroy();
       engine.dispose();
@@ -2802,6 +2942,7 @@ export async function createMemory({ host, store, ui }) {
         through: view ? C.materialize(view.state).through : 0,
         lastError: view?.state.lastError || '',
         message: statusText,
+        injection: injectionText,
       };
     },
   };

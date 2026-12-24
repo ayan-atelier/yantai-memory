@@ -35,11 +35,11 @@ export function prepareHistoryWindow({ prepared, messages, state, owner, keepRou
     begin: marker(owner, state.revision), end: marker(owner, state.revision, true) };
 }
 
-export function applyHistoryWindow(plan, entries, owner, revision) {
+export function applyHistoryWindow(plan, entries, owner, revision, options = {}) {
   if (!plan || plan.applied || plan.owner !== owner || plan.revision !== revision || !Array.isArray(entries)) return 0;
-  // Only a memory entry actually selected by WI may replace earlier prose.
+  // Only a memory entry actually selected by WI (or explicit legacy-ST fallback injection) may replace earlier prose.
   // Before activation, the complete original history still participates in WI.
-  const present = entries.some(e => !e.disable && typeof e.content === 'string' &&
+  const present = Boolean(options?.allowFallback) || entries.some(e => !e.disable && typeof e.content === 'string' &&
     e.content.includes(plan.begin) && e.content.includes(plan.end));
   if (!present) return 0;
 

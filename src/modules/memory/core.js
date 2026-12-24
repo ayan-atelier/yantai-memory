@@ -1,7 +1,7 @@
-/* 砚台 · 记忆插件核心确定性引擎（v0.5.6 · 修复误勾全局世界书导致当前聊天记忆块不注入 + ST 1.20.1 适配与 TT 内存瘦身） */
+/* 砚台 · 记忆插件核心确定性引擎（v0.5.7 · 屏蔽后台副请求误覆写校验 + 旧版酒馆兼容直注兜底 + 分阶段精准排障提示） */
 const JDMCore = (() => {
   'use strict';
-  const VERSION = '0.5.6';
+  const VERSION = '0.5.7';
   const MAX_PINNED_FACTS = 24;
   const DEFAULT_CHAPTER_SPAN = 24;
   const DEFAULT_MAX_AUTO_TRIM = 3;

@@ -789,6 +789,8 @@ export function createStorage(host, configuration, runtime = {}) {
     return { book: targetBook, oldBook, previewBook: targetBook, branchLabel, renamedBook: true };
   }
 
+  let lastLoreTrace = null;
+
   function filterLore(lores) {
     const active = current();
     const view = active ? confirmed.get(active.key) : null;
@@ -796,7 +798,10 @@ export function createStorage(host, configuration, runtime = {}) {
     const targetDepth = effectiveWorldbookDepth(cfg);
     const activeBinding = binding(active);
     const canInject = Boolean(view?.state.enabled && activeBinding && activeBinding === view.book);
+    const freshBody = canInject && view?.state ? renderWorldbookBody(view.state, cfg) : '';
     let injectedBody = false;
+    let matchedEntries = 0;
+    let rejectReason = '';
 
     // 优先处理 chatLore，确保聊天世界书正常存在时仅启用 chatLore 内的那一份；
     // 若玩家不慎把当前聊天的记忆世界书同时勾进了全局/角色世界书，酒馆原生 getChatLore() 会跳过该书、
@@ -819,23 +824,62 @@ export function createStorage(host, configuration, runtime = {}) {
                 (view?.originalOwner && tag.ownerHash === C.hash(view.originalOwner))),
             );
         const worldMatches = key === 'chatLore' || !entry?.world || entry.world === view?.book;
+        // 仅针对当前聊天自有 chatLore，当宿主 worldInfoCache 偶发残留旧 revision 时允许用最新已确认 state 原位刷新正文，
+        // 全局/角色/人设列表仍严格要求 revision 完全一致，保持 100% 跨存档隔离。
+        const revisionMatches = Boolean(
+          view?.state &&
+          (tag.revision === view.state.revision ||
+            (key === 'chatLore' && worldMatches && ownerMatches && Boolean(freshBody))),
+        );
+        const hasBodyText = Boolean(freshBody || entry?.content);
+        if (tag.kind === 'body') matchedEntries++;
         const eligible =
           !injectedBody &&
           canInject &&
           worldMatches &&
           tag.kind === 'body' &&
           ownerMatches &&
-          tag.revision === view.state.revision &&
-          Boolean(entry?.content);
+          revisionMatches &&
+          hasBodyText;
         if (!eligible) {
+          if (tag.kind === 'body' && !injectedBody && !rejectReason) {
+            if (!view) rejectReason = 'no_view';
+            else if (!view.state.enabled) rejectReason = 'disabled';
+            else if (!activeBinding || activeBinding !== view.book) rejectReason = 'binding_mismatch';
+            else if (!ownerMatches) rejectReason = 'owner_mismatch';
+            else if (!worldMatches) rejectReason = 'world_mismatch';
+            else if (!revisionMatches) rejectReason = 'revision_mismatch';
+            else if (!hasBodyText) rejectReason = 'empty_body';
+          }
           list.splice(i, 1);
         } else {
           injectedBody = true;
-          const freshBody = renderWorldbookBody(view.state, cfg);
           list[i] = { ...C.clone(entry), content: freshBody || entry.content, depth: targetDepth, disable: false };
         }
       }
     }
+
+    if (!injectedBody && !rejectReason) {
+      if (!view) rejectReason = 'no_view';
+      else if (!view.state.enabled) rejectReason = 'disabled';
+      else if (!activeBinding || activeBinding !== view.book) rejectReason = 'binding_mismatch';
+      else rejectReason = 'book_not_in_lores';
+    }
+
+    lastLoreTrace = {
+      at: Date.now(),
+      chatKey: active?.key || '',
+      canInject,
+      hasView: Boolean(view),
+      enabled: Boolean(view?.state?.enabled),
+      activeBinding,
+      viewBook: view?.book || '',
+      chatLoreCount: Array.isArray(lores?.chatLore) ? lores.chatLore.length : 0,
+      matchedEntries,
+      injected: injectedBody,
+      rejectReason: injectedBody ? '' : rejectReason,
+    };
+    return lastLoreTrace;
   }
 
   return {
@@ -847,6 +891,7 @@ export function createStorage(host, configuration, runtime = {}) {
     confirmed,
     allowCreate: key => consent.add(key),
     filterLore,
+    lastLoreTrace: () => lastLoreTrace,
     parseState,
     forget: key => confirmed.delete(key),
     binding,

@@ -512,3 +512,221 @@ test('v0.5.6 filterLore injects active chat memory even if user also enabled it 
   storage.filterLore(loresOtherChat);
   assert.equal(loresOtherChat.globalLore.length, 0, '切到其他聊天时必须 100% 拦截全局中的旧记忆书，绝不串线');
 });
+
+test('v0.5.7 stale cache revision self-heals on chatLore, generateRaw never clobbers verification, and ST <1.13.2 fallback injects cleanly', async () => {
+  const { createMemory, diagnoseMissingMemory } = await import('../src/modules/memory.js');
+
+  // 1) Stale worldInfoCache revision on active chatLore refreshes with latest body while global stale copy stays blocked
+  const metadata = {};
+  const messages = [];
+  for (let i = 1; i <= 4; i++) {
+    messages.push(
+      { mes: `玩家第${i}轮消息`, is_user: true, name: '玩家', is_system: false },
+      { mes: `角色第${i}轮回复`, is_user: false, name: '道渊', is_system: false },
+    );
+  }
+  const activeChat = {
+    key: JSON.stringify(['daoyuan.png', 'chat-v057']),
+    id: 'chat-v057',
+    name: '道渊',
+    avatar: 'daoyuan.png',
+    characterId: 0,
+    metadata,
+    context: {
+      chatMetadata: metadata,
+      characters: [{ avatar: 'daoyuan.png', name: '道渊', data: { extensions: { world: '' } } }],
+      extensionSettings: {},
+    },
+    messages,
+  };
+  const worldBooks = new Map();
+  const baseHost = {
+    context: () => activeChat.context,
+    currentChat: () => activeChat,
+    saveMetadata: async () => {},
+    async request(path, options) {
+      if (path === '/api/worldinfo/get') return structuredClone(worldBooks.get(options?.body?.name) || { entries: {} });
+      if (path === '/api/worldinfo/edit') {
+        worldBooks.set(options.body.name, structuredClone(options.body.data));
+        return { ok: true };
+      }
+      if (path === '/api/chats/get') return [{ chat_metadata: structuredClone(metadata) }];
+      throw new Error(`unexpected request: ${path}`);
+    },
+  };
+  const storage = createStorage(baseHost, () => ({ frequency: 3, autoEnableNewChats: true, historyRounds: 1, depth: 12 }), {
+    context: () => activeChat,
+    lightContext: () => activeChat,
+    alive: () => true,
+    cacheBridge: { worldInfoCache: new Map() },
+  });
+
+  const initial = await storage.load(activeChat);
+  const delta = C.validateDelta({
+    events: [
+      { round: 1, who: ['玩家', '道渊'], summary: '初入秘境', where: '秘境', when: '清晨' },
+      { round: 2, who: ['玩家', '道渊'], summary: '拿到玉简', where: '秘境', when: '正午' },
+      { round: 3, who: ['玩家', '道渊'], summary: '触发古阵', where: '古阵', when: '黄昏' },
+    ],
+    summary: '三人探秘境得玉简并触发古阵。',
+    scene: { when: '黄昏', where: '古阵', who: ['玩家', '道渊'], status: '戒备' },
+  }, C.emptyMemory(), [1, 2, 3]);
+  const batch = C.makeBatch(delta, C.roundsFrom(messages, true).slice(0, 3), 0);
+  const savedState = await storage.save(activeChat, { ...initial.state, enabled: true, history: [batch] }, initial);
+  const bookName = activeChat.metadata.world_info;
+
+  const staleEntry = structuredClone(Object.values(worldBooks.get(bookName).entries)[0]);
+  staleEntry.world = bookName;
+  staleEntry.extra[TAG].revision = 'old-cached-rev';
+  const loresStaleChat = { chatLore: [structuredClone(staleEntry)], globalLore: [], characterLore: [], personaLore: [] };
+  const traceChat = storage.filterLore(loresStaleChat);
+  assert.equal(traceChat.injected, true, 'chatLore 内缓存滞后 revision 应以最新已确认正文原位自愈启用');
+  assert.equal(loresStaleChat.chatLore.length, 1);
+  assert.equal(loresStaleChat.chatLore[0].disable, false);
+  assert.ok(loresStaleChat.chatLore[0].content.includes(savedState.revision));
+
+  const loresStaleGlobal = { chatLore: [], globalLore: [structuredClone(staleEntry)], characterLore: [], personaLore: [] };
+  const traceGlobal = storage.filterLore(loresStaleGlobal);
+  assert.equal(traceGlobal.injected, false, 'globalLore 中旧 revision 副本仍应严格拦截');
+  assert.equal(traceGlobal.rejectReason, 'revision_mismatch');
+
+  // 2) Modern ST (>=1.13.2): background generateRaw() before/during/after main generation MUST NOT clobber verification!
+  function createMockRuntime({ includeLoreLoadedEvent = true } = {}) {
+    const listeners = new Map();
+    const extPrompts = new Map();
+    const eventTypes = {
+      GENERATION_STARTED: 'generation_started',
+      GENERATION_AFTER_COMMANDS: 'generation_after_commands',
+      GENERATION_STOPPED: 'generation_stopped',
+      GENERATION_ENDED: 'generation_ended',
+      CHAT_CHANGED: 'chat_changed',
+      WORLD_INFO_ACTIVATED: 'world_info_activated',
+      CHAT_COMPLETION_PROMPT_READY: 'chat_completion_prompt_ready',
+      MESSAGE_EDITED: 'message_edited',
+      MESSAGE_SWIPED: 'message_swiped',
+      MESSAGE_DELETED: 'message_deleted',
+      MESSAGE_SWIPE_DELETED: 'message_swipe_deleted',
+      ...(includeLoreLoadedEvent ? { WORLDINFO_ENTRIES_LOADED: 'worldinfo_entries_loaded' } : {}),
+    };
+    const ctx = {
+      mainApi: 'openai',
+      chatMetadata: metadata,
+      characters: activeChat.context.characters,
+      extensionSettings: {},
+      extensionPromptTypes: { IN_CHAT: 1 },
+      eventTypes,
+      eventSource: {
+        on(ev, fn) {
+          if (!listeners.has(ev)) listeners.set(ev, new Set());
+          listeners.get(ev).add(fn);
+        },
+        off(ev, fn) { listeners.get(ev)?.delete(fn); },
+        async emit(ev, ...args) {
+          for (const fn of [...(listeners.get(ev) || [])]) await fn(...args);
+        },
+      },
+      setExtensionPrompt(id, val, pos, depth, scan, role) {
+        extPrompts.set(id, { val, pos, depth, scan, role });
+      },
+      stopGeneration() {},
+    };
+    const mockHost = {
+      context: () => ctx,
+      currentChat: () => ({ ...activeChat, context: ctx }),
+      on(name, handler) {
+        const ev = ctx.eventTypes[name];
+        if (!ev) return () => {};
+        ctx.eventSource.on(ev, handler);
+        return () => ctx.eventSource.off(ev, handler);
+      },
+      request: baseHost.request,
+      saveMetadata: async () => {},
+      toast: () => {},
+      capabilities: () => ({ context: true, settings: true, worldbook: true, chat: true, mainApi: true, events: true }),
+    };
+    const cfg = {
+      frequency: 3,
+      historyRounds: 1,
+      depth: 12,
+      autoEnableNewChats: true,
+      stripCardMemory: true,
+      v4ChapteredMigrated: true,
+    };
+    const store = {
+      get: () => ({ memory: cfg }),
+      patch: () => {},
+      async updateModule(_name, patch) { Object.assign(cfg, patch); },
+    };
+    return { ctx, extPrompts, mockHost, store };
+  }
+
+  const modern = createMockRuntime({ includeLoreLoadedEvent: true });
+  const memModern = await createMemory({ host: modern.mockHost, store: modern.store, ui: { confirm: async () => true } });
+  const beginMark = `[YANTAI_MEMORY_BEGIN_${C.hash(activeChat.key)}_${savedState.revision}]`;
+  const endMark = `[YANTAI_MEMORY_END_${C.hash(activeChat.key)}_${savedState.revision}]`;
+
+  // Idle background generateRaw (e.g. MVU / 小手机) -> MUST NOT trigger false missing warning!
+  await modern.ctx.eventSource.emit('chat_completion_prompt_ready', { chat: [{ role: 'user', content: 'mvu raw prompt' }], dryRun: false });
+  assert.match(memModern.status().injection, /等待下一次生成校验/, '空闲期后台 generateRaw 不应覆写校验状态');
+
+  // Start real main generation
+  await modern.ctx.eventSource.emit('generation_started', 'normal', {}, false);
+  // Pre-interceptor generateRaw during GENERATION_AFTER_COMMANDS -> MUST NOT clobber!
+  await modern.ctx.eventSource.emit('chat_completion_prompt_ready', { chat: [{ role: 'user', content: 'pre-check raw' }], dryRun: false });
+  assert.match(memModern.status().injection, /等待下一次生成校验/);
+
+  const prepared = messages.map((m, index) => ({ ...m, index }));
+  memModern.interceptHistory(prepared, 32000, null, 'normal');
+  const lores = {
+    chatLore: Object.values(worldBooks.get(bookName).entries).map(e => ({ ...structuredClone(e), world: bookName })),
+    globalLore: [], characterLore: [], personaLore: [],
+  };
+  await modern.ctx.eventSource.emit('worldinfo_entries_loaded', lores);
+  assert.equal(lores.chatLore.length, 1);
+  assert.equal(lores.chatLore[0].disable, false);
+  await modern.ctx.eventSource.emit('world_info_activated', lores.chatLore);
+  await modern.ctx.eventSource.emit('chat_completion_prompt_ready', {
+    chat: [{ role: 'system', content: `${beginMark}\n记忆内容\n${endMark}` }],
+    dryRun: false,
+  });
+  assert.match(memModern.status().injection, /最近校验：已携带前 3 轮记忆/);
+
+  // Mid-stream AND post-reply generateRaw() (e.g. MVU extra model / 主线时序校对) -> MUST preserve verified green state!
+  await modern.ctx.eventSource.emit('chat_completion_prompt_ready', { chat: [{ role: 'user', content: 'midstream raw' }], dryRun: false });
+  assert.match(memModern.status().injection, /最近校验：已携带前 3 轮记忆/, '流式期间后台 generateRaw 不得覆盖已校验结果');
+  await modern.ctx.eventSource.emit('generation_ended');
+  await modern.ctx.eventSource.emit('chat_completion_prompt_ready', { chat: [{ role: 'user', content: 'post-reply mvu raw' }], dryRun: false });
+  assert.match(memModern.status().injection, /最近校验：已携带前 3 轮记忆/, '回复结束后后台 MVU generateRaw 不得覆盖已校验结果');
+  memModern.destroy();
+
+  // 3) Legacy ST (<1.13.2 without WORLDINFO_ENTRIES_LOADED): auto-injects via setExtensionPrompt, trims history, and cleans up!
+  const legacy = createMockRuntime({ includeLoreLoadedEvent: false });
+  const memLegacy = await createMemory({ host: legacy.mockHost, store: legacy.store, ui: { confirm: async () => true } });
+  await legacy.ctx.eventSource.emit('generation_started', 'normal', {}, false);
+  await legacy.ctx.eventSource.emit('generation_after_commands', 'normal', {}, false);
+  const injectedPrompt = legacy.extPrompts.get('yantai_memory_body');
+  assert.ok(injectedPrompt && injectedPrompt.val.includes(beginMark) && injectedPrompt.val.includes(endMark), '旧版酒馆应自动通过 setExtensionPrompt 直注完整记忆块');
+  assert.equal(injectedPrompt.pos, 1);
+  assert.equal(injectedPrompt.depth, 12);
+
+  const legacyPrepared = messages.map((m, index) => ({ ...m, index }));
+  memLegacy.interceptHistory(legacyPrepared, 32000, null, 'normal');
+  await legacy.ctx.eventSource.emit('world_info_activated', [{ disable: false, content: '其他角色书条目' }]);
+  assert.ok(legacyPrepared.some(m => m.extra?.[Symbol.for('ignore')]), '旧版酒馆兼容直注模式下应正常省略已记住的旧楼层');
+  await legacy.ctx.eventSource.emit('chat_completion_prompt_ready', {
+    chat: [{ role: 'system', content: injectedPrompt.val }],
+    dryRun: false,
+  });
+  assert.match(memLegacy.status().injection, /已携带前 3 轮记忆（旧版酒馆兼容直注）/);
+
+  await legacy.ctx.eventSource.emit('generation_ended');
+  assert.equal(legacy.extPrompts.get('yantai_memory_body')?.val, '', '生成结束后必须立即清空兜底注入，绝不残留串线');
+  memLegacy.destroy();
+
+  // 4) Per-stage diagnostic helper gives exact Chinese cause
+  assert.match(diagnoseMissingMemory({ fallbackInjected: false }, false), /缺少世界书动态加载钩子/);
+  assert.match(diagnoseMissingMemory({ loreHookSeen: false }, true), /未触发酒馆世界书加载事件/);
+  assert.match(diagnoseMissingMemory({ loreHookSeen: true, loreInjected: false, loreRejectReason: 'book_not_in_lores' }, true), /未进入酒馆扫描列表/);
+  assert.match(diagnoseMissingMemory({ loreHookSeen: true, loreInjected: true, wiHadMemory: false }, true), /未通过酒馆世界书扫描/);
+  assert.match(diagnoseMissingMemory({ loreHookSeen: true, loreInjected: true, wiHadMemory: true }, true), /最终提示词中丢失/);
+});
