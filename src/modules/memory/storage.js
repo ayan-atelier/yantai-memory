@@ -173,12 +173,123 @@ export function renderWorldbookBody(state, config = {}) {
     : '';
 }
 
-export function mergeBook(data, state, config) {
+export function isConstrainedMobileRuntime(root = globalThis) {
+  const ua = String(root?.navigator?.userAgent || '');
+  return Boolean(
+    root?.__TAURI__ ||
+    root?.__TAURI_INTERNALS__ ||
+    /TauriTavern|iPhone|iPad|iPod|Android|Mobile/i.test(ua),
+  );
+}
+
+export function isHeavyChatForReadback(captured) {
+  const msgs = captured?.messages;
+  if (!Array.isArray(msgs)) return false;
+  if (msgs.length >= 24) return true;
+  let totalChars = 0;
+  for (let i = 0; i < msgs.length; i++) {
+    const text = msgs[i]?.mes;
+    if (typeof text === 'string') {
+      totalChars += text.length;
+      if (totalChars >= 100000) return true;
+    }
+  }
+  return false;
+}
+
+export function normalizeCharacterFilterForCompare(cf) {
+  if (!cf) return [];
+  if (Array.isArray(cf)) {
+    return cf
+      .filter(item => item && typeof item === 'object')
+      .map(item => ({
+        type: String(item.type || ''),
+        name: String(item.name || ''),
+        state: item.state || (item.exclude ? 'excluded' : 'oneOf'),
+      }));
+  }
+  if (typeof cf === 'object') {
+    const out = [];
+    const names = Array.isArray(cf.names) ? cf.names : [];
+    const tags = Array.isArray(cf.tags) ? cf.tags : [];
+    const hasNames = names.length > 0;
+    const hasTags = tags.length > 0;
+    if (cf.isExclude) {
+      for (const name of names) out.push({ type: 'character', name: String(name), state: 'excluded' });
+      for (const tag of tags) out.push({ type: 'tag', name: String(tag), state: 'excluded' });
+    } else if (hasNames && hasTags) {
+      for (const name of names) out.push({ type: 'character', name: String(name), state: 'oneOf' });
+      for (const tag of tags) out.push({ type: 'tag', name: String(tag), state: 'required' });
+    } else {
+      for (const name of names) out.push({ type: 'character', name: String(name), state: 'oneOf' });
+      for (const tag of tags) out.push({ type: 'tag', name: String(tag), state: 'oneOf' });
+    }
+    return out;
+  }
+  return [];
+}
+
+function canonicalizeValue(value) {
+  if (Array.isArray(value)) return value.map(canonicalizeValue);
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const key of Object.keys(value).sort()) {
+      const v = value[key];
+      if (v === undefined) continue;
+      out[key] = canonicalizeValue(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+function canonicalizeBookForConflictCheck(book) {
+  const entries = book?.entries && typeof book.entries === 'object' ? book.entries : {};
+  const normalizedEntries = {};
+  for (const uid of Object.keys(entries).sort()) {
+    const raw = entries[uid];
+    if (!raw || typeof raw !== 'object') {
+      normalizedEntries[uid] = raw;
+      continue;
+    }
+    const copy = { ...raw, characterFilter: normalizeCharacterFilterForCompare(raw.characterFilter) };
+    normalizedEntries[uid] = canonicalizeValue(copy);
+  }
+  const rest = {};
+  for (const key of Object.keys(book || {}).sort()) {
+    if (key === 'entries' || book[key] === undefined) continue;
+    rest[key] = canonicalizeValue(book[key]);
+  }
+  return JSON.stringify({ ...rest, entries: normalizedEntries });
+}
+
+export function hasUnsavedWorldInfoEdits(cached, base) {
+  if (!cached || !base) return false;
+  return canonicalizeBookForConflictCheck(cached) !== canonicalizeBookForConflictCheck(base);
+}
+
+function detectArrayCharacterFilter(bridge, ...books) {
+  const def = bridge?.newWorldInfoEntryDefinition?.characterFilter;
+  if (def && (def.type === 'array' || Array.isArray(def.default))) return true;
+  for (const book of books) {
+    const entries = book?.entries;
+    if (!entries || typeof entries !== 'object') continue;
+    for (const entry of Object.values(entries)) {
+      if (Array.isArray(entry?.characterFilter)) return true;
+    }
+  }
+  return false;
+}
+
+export function mergeBook(data, state, config, options = {}) {
   const entries = Object.values(data.entries || {});
   const keep = entries.filter(e => !tagOf(e));
   let next = Math.max(-1, ...entries.map(e => Number(e.uid) || 0)) + 1;
   const body = renderWorldbookBody(state, config);
   const targetDepth = effectiveWorldbookDepth(config);
+  const useArrayFilter = typeof options.useArrayCharacterFilter === 'boolean'
+    ? options.useArrayCharacterFilter
+    : entries.some(e => Array.isArray(e?.characterFilter));
   const make = (kind, content, name) => {
     const uid = entries.find(e => tagOf(e)?.kind === kind)?.uid ?? next++;
     return {
@@ -217,7 +328,7 @@ export function mergeBook(data, state, config) {
       automationId: '',
       outletName: '',
       triggers: [],
-      characterFilter: { isExclude: false, names: [], tags: [] },
+      characterFilter: useArrayFilter ? [] : { isExclude: false, names: [], tags: [] },
       extra: { [TAG]: { owner: state.owner, kind, version: C.VERSION, revision: state.revision } },
     };
   };
@@ -252,8 +363,30 @@ export function createStorage(host, configuration, runtime = {}) {
   const confirmed = new Map();
   const consent = new Set();
   let bridgePromise;
-  const current = () => runtime.context ? runtime.context() : host.currentChat();
+  const current = () => runtime.lightContext
+    ? runtime.lightContext()
+    : (runtime.context ? runtime.context() : host.currentChat());
   const chatMetadata = chat => chat?.context?.chatMetadata || chat?.metadata || null;
+
+  async function verifyChatMetadataSaved(captured, predicate, errorMessage) {
+    const skipReadback = runtime.skipChatReadback === true || (
+      runtime.skipChatReadback !== false &&
+      (isConstrainedMobileRuntime() || isHeavyChatForReadback(captured))
+    );
+    if (skipReadback) {
+      const liveMeta = chatMetadata(current());
+      if (!liveMeta || !predicate(liveMeta)) throw new Error(errorMessage);
+      return;
+    }
+    const savedChat = await host.request('/api/chats/get', {
+      body: { ch_name: captured.name, file_name: captured.id, avatar_url: captured.avatar },
+      cache: 'no-cache',
+    });
+    const savedMetadata = Array.isArray(savedChat) ? savedChat[0]?.chat_metadata : null;
+    if (!savedMetadata || !predicate(savedMetadata)) {
+      throw new Error(errorMessage);
+    }
+  }
 
   async function setAutoEnableOptOut(captured, value, guard = () => true) {
     check(captured, guard);
@@ -269,14 +402,11 @@ export function createStorage(host, configuration, runtime = {}) {
     }
     await host.saveMetadata();
     check(captured, guard);
-    const savedChat = await host.request('/api/chats/get', {
-      body: { ch_name: captured.name, file_name: captured.id, avatar_url: captured.avatar },
-      cache: 'no-cache',
-    });
-    const savedMetadata = Array.isArray(savedChat) ? savedChat[0]?.chat_metadata : null;
-    if (!savedMetadata || (value ? savedMetadata[AUTO_ENABLE_OPT_OUT] !== true : savedMetadata[AUTO_ENABLE_OPT_OUT] === true)) {
-      throw new Error('聊天默认记忆开关尚未保存成功，请稍后重试。');
-    }
+    await verifyChatMetadataSaved(
+      captured,
+      savedMetadata => (value ? savedMetadata[AUTO_ENABLE_OPT_OUT] === true : savedMetadata[AUTO_ENABLE_OPT_OUT] !== true),
+      '聊天默认记忆开关尚未保存成功，请稍后重试。',
+    );
   }
 
   const nativeBridge = async () => {
@@ -399,8 +529,12 @@ export function createStorage(host, configuration, runtime = {}) {
     if ((parseState(base)?.revision || '') !== loaded.originalRevision) {
       throw new Error('世界书已被其他窗口更新，本次结果未覆盖它。');
     }
-    const cached = loaded.book ? await host.context()?.loadWorldInfo?.(loaded.book) : null;
-    if (cached && JSON.stringify(cached) !== JSON.stringify(base)) {
+    const cached = loaded.book
+      ? (typeof bridge.worldInfoCache?.has === 'function'
+        ? (bridge.worldInfoCache.has(loaded.book) ? bridge.worldInfoCache.get(loaded.book) : null)
+        : await host.context()?.loadWorldInfo?.(loaded.book))
+      : null;
+    if (cached && hasUnsavedWorldInfoEdits(cached, base)) {
       throw new Error('世界书存在尚未保存的修改，请保存世界书后再试。');
     }
     ensureCurrent();
@@ -422,10 +556,17 @@ export function createStorage(host, configuration, runtime = {}) {
       };
     }
     const state = { ...C.clone(nextState), owner: captured.key, version: C.VERSION, revision: C.uid() };
-    const data = mergeBook(source, state, configuration());
+    const useArrayCharacterFilter = detectArrayCharacterFilter(bridge, cached, base);
+    const data = mergeBook(source, state, configuration(), { useArrayCharacterFilter });
     ensureCurrent();
-    const response = await host.request('/api/worldinfo/edit', { body: { name: book, data } });
-    if (response?.error || response?.ok === false) throw new Error('世界书写入失败，记忆进度未推进。');
+    let emittedByBridge = false;
+    if (typeof bridge.saveWorldInfo === 'function') {
+      await bridge.saveWorldInfo(book, C.clone(data), true);
+      emittedByBridge = true;
+    } else {
+      const response = await host.request('/api/worldinfo/edit', { body: { name: book, data } });
+      if (response?.error || response?.ok === false) throw new Error('世界书写入失败，记忆进度未推进。');
+    }
     const durable = await readBook(book);
     if (parseState(durable)?.revision !== state.revision) throw new Error('世界书写入校验失败，记忆进度未推进。');
     bridge.worldInfoCache.set(book, C.clone(durable));
@@ -444,13 +585,11 @@ export function createStorage(host, configuration, runtime = {}) {
       try {
         await host.saveMetadata();
         ensureCurrent();
-        const savedChat = await host.request('/api/chats/get', {
-          body: { ch_name: captured.name, file_name: captured.id, avatar_url: captured.avatar },
-          cache: 'no-cache',
-        });
-        if (!Array.isArray(savedChat) || savedChat[0]?.chat_metadata?.world_info !== book) {
-          throw new Error('聊天世界书绑定尚未保存成功，请稍后重试。新世界书保留。');
-        }
+        await verifyChatMetadataSaved(
+          captured,
+          savedMetadata => savedMetadata.world_info === book,
+          '聊天世界书绑定尚未保存成功，请稍后重试。新世界书保留。',
+        );
       } catch (error) {
         if (current()?.key === captured.key && metadata.world_info === book) {
           if (prior === undefined) delete metadata.world_info; else metadata.world_info = prior;
@@ -475,7 +614,7 @@ export function createStorage(host, configuration, runtime = {}) {
       charBooks: characterWorldbooks(captured),
     });
     const ctx = host.context();
-    if (ctx?.eventTypes?.WORLDINFO_UPDATED) {
+    if (!emittedByBridge && ctx?.eventTypes?.WORLDINFO_UPDATED) {
       await ctx.eventSource?.emit?.(ctx.eventTypes.WORLDINFO_UPDATED, book, C.clone(durable));
     }
     const selected = globalThis.document?.getElementById('world_editor_select')?.selectedOptions?.[0]?.textContent;
@@ -573,9 +712,15 @@ export function createStorage(host, configuration, runtime = {}) {
       throw new Error('记忆世界书已被其他操作更新，请先刷新面板后再改名。');
     }
 
-    const response = await host.request('/api/worldinfo/edit', { body: { name: targetBook, data: base } });
-    if (response?.error || response?.ok === false) {
-      throw new Error('新名称记忆世界书写入失败，原绑定未变更。');
+    let renamedEmittedByBridge = false;
+    if (typeof bridge.saveWorldInfo === 'function') {
+      await bridge.saveWorldInfo(targetBook, C.clone(base), true);
+      renamedEmittedByBridge = true;
+    } else {
+      const response = await host.request('/api/worldinfo/edit', { body: { name: targetBook, data: base } });
+      if (response?.error || response?.ok === false) {
+        throw new Error('新名称记忆世界书写入失败，原绑定未变更。');
+      }
     }
     const durable = await readBook(targetBook);
     if ((parseState(durable)?.revision || '') !== loaded.originalRevision) {
@@ -591,13 +736,11 @@ export function createStorage(host, configuration, runtime = {}) {
     try {
       await host.saveMetadata();
       check(captured, guard);
-      const savedChat = await host.request('/api/chats/get', {
-        body: { ch_name: captured.name, file_name: captured.id, avatar_url: captured.avatar },
-        cache: 'no-cache',
-      });
-      if (!Array.isArray(savedChat) || savedChat[0]?.chat_metadata?.world_info !== targetBook) {
-        throw new Error('聊天世界书新绑定尚未保存成功，请稍后重试。');
-      }
+      await verifyChatMetadataSaved(
+        captured,
+        savedMetadata => savedMetadata.world_info === targetBook,
+        '聊天世界书新绑定尚未保存成功，请稍后重试。',
+      );
     } catch (error) {
       if (current()?.key === captured.key && metadata.world_info === targetBook) {
         metadata.world_info = priorBook;
@@ -632,7 +775,7 @@ export function createStorage(host, configuration, runtime = {}) {
       ctx.worldNames.push(targetBook);
     }
     await ctx?.updateWorldInfoList?.();
-    if (ctx?.eventTypes?.WORLDINFO_UPDATED) {
+    if (!renamedEmittedByBridge && ctx?.eventTypes?.WORLDINFO_UPDATED) {
       await ctx.eventSource?.emit?.(ctx.eventTypes.WORLDINFO_UPDATED, targetBook, C.clone(durable));
     }
 

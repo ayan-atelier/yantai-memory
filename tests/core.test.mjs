@@ -610,7 +610,7 @@ test('v0.5.0 AI revision proposal parses self-healed diff, supports selective ap
 });
 
 test('v0.5.4 OpenCode Go native support: auto x-opencode-session injection & proxy 1-shot retry preserving auth', async () => {
-  assert.equal(C.VERSION, '0.5.4');
+  assert.match(C.VERSION, /^0\.5\./);
   assert.equal(C.isOpenCodeEndpoint('https://opencode.ai/zen/go/v1'), true);
   assert.equal(C.isOpenCodeEndpoint('https://api.openai.com/v1'), false);
   assert.equal(C.isMissingOpenCodeSessionError('[API 错误] Request is missing x-opencode-session and cannot be'), true);
@@ -682,4 +682,39 @@ test('v0.5.4 OpenCode Go native support: auto x-opencode-session injection & pro
   assert.equal(res.replyPreview, 'OK');
   assert.equal(calls.length, 2);
   assert.match(JSON.parse(calls[1].custom_include_headers)['x-opencode-session'], /^ses_/);
+});
+
+test('v0.5.5 matchesRoundPrefix verifies round prefix identically to roundsFrom without regex cleaning or trailing scan', async () => {
+  const fs = await import('node:fs');
+  const manifest = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
+  assert.equal(C.VERSION, manifest.version);
+  assert.equal(C.VERSION, '0.5.5');
+  const raw = [
+    { mes: '开场白', is_user: false, name: '宋仲庭', is_system: false },
+    { mes: '欢迎提示', is_user: false, name: 'System', is_system: true, extra: { type: 'welcome' } },
+    msg('玩家第1轮', true, '清砚'),
+    msg('<think>长思考</think>角色第1轮<airp_options>选项</airp_options>', false, '宋仲庭'),
+    { mes: '隐藏的旧第2轮玩家消息', is_user: true, name: '清砚', is_system: true },
+    { mes: '隐藏的旧第2轮角色消息', is_user: false, name: '宋仲庭', is_system: true },
+    msg('玩家第3轮', true, '清砚'),
+    msg('角色第3轮', false, '宋仲庭'),
+  ];
+  const rounds = C.roundsFrom(raw, true);
+  const sigs2 = rounds.slice(0, 2).map(r => r.signature);
+  const sigs3 = rounds.map(r => r.signature);
+
+  assert.equal(C.matchesRoundPrefix(raw, sigs2), true);
+  assert.equal(C.matchesRoundPrefix(raw, sigs3), true);
+
+  // Appending a new round after prefix still matches prefix 2
+  const extended = [...raw, msg('新第4轮', true, '清砚'), msg('新第4轮回复', false, '宋仲庭')];
+  assert.equal(C.matchesRoundPrefix(extended, sigs2), true);
+  assert.equal(C.matchesRoundPrefix(extended, sigs3), true);
+
+  // Editing an earlier message inside prefix immediately fails
+  const edited = raw.map((m, i) => (i === 2 ? { ...m, mes: '被改过的第1轮' } : m));
+  assert.equal(C.matchesRoundPrefix(edited, sigs2), false);
+
+  // Truncating below required prefix fails
+  assert.equal(C.matchesRoundPrefix(raw.slice(0, 4), sigs2), false);
 });

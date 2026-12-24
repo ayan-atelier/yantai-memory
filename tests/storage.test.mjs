@@ -262,3 +262,173 @@ test('v0.5.3 recovers full memory, avoids duplicate books, and injects lore even
   assert.equal(Object.keys(worldBooks.get(bookName).entries).length, 2, '原位更新正文与备份，不重复叠加条目');
   assert.equal(nextSaved.note, '续写备注');
 });
+
+test('v0.5.5 ST 1.20.1 characterFilter migration never deadlocks save(), upgrades to array format, and protects genuine unsaved edits', async () => {
+  const metadata = { world_info: '砚台记忆-宋仲庭-怀孕线' };
+  const state = C.emptyState('chat-st120');
+  state.enabled = true;
+  state.revision = 'rev-old-1';
+  const diskBook = {
+    entries: {
+      0: {
+        uid: 0,
+        comment: '砚台记忆 · 剧情正文（由砚台动态启用）',
+        disable: true,
+        content: '旧记忆正文',
+        characterFilter: { isExclude: false, names: [], tags: [] },
+        extra: { [TAG]: { owner: 'chat-st120', kind: 'body', version: '0.5.4', revision: 'rev-old-1' } },
+      },
+      1: {
+        uid: 1,
+        comment: '砚台记忆 · 内部备份（请保持关闭）',
+        disable: true,
+        content: JSON.stringify(state),
+        characterFilter: { isExclude: false, names: [], tags: [] },
+        extra: { [TAG]: { owner: 'chat-st120', kind: 'state', version: '0.5.4', revision: 'rev-old-1' } },
+      },
+      2: {
+        uid: 2,
+        comment: '玩家自定义条目',
+        disable: false,
+        content: '原设定内容',
+        characterFilter: { isExclude: false, names: ['宋仲庭'], tags: [] },
+      },
+    },
+  };
+  const worldBooks = new Map([['砚台记忆-宋仲庭-怀孕线', structuredClone(diskBook)]]);
+
+  // Simulate ST 1.20.1 worldInfoCache where migrateWorldInfoData already migrated legacy object characterFilter -> array!
+  const migratedCacheBook = structuredClone(diskBook);
+  migratedCacheBook.entries[0].characterFilter = [];
+  migratedCacheBook.entries[1].characterFilter = [];
+  migratedCacheBook.entries[2].characterFilter = [{ type: 'character', name: '宋仲庭', state: 'oneOf' }];
+
+  const chat = {
+    key: 'chat-st120',
+    id: 'chat-st120',
+    name: '宋仲庭',
+    avatar: 'szt.png',
+    characterId: 0,
+    metadata,
+    context: {
+      chatMetadata: metadata,
+      characters: [{ avatar: 'szt.png', name: '宋仲庭', data: { extensions: { world: '' } } }],
+      extensionSettings: {},
+      loadWorldInfo: async () => structuredClone(migratedCacheBook),
+    },
+    messages: [],
+  };
+
+  let saveWorldInfoCalls = 0;
+  let lastImmediateFlag = false;
+  const cacheBridge = {
+    worldInfoCache: new Map([['砚台记忆-宋仲庭-怀孕线', migratedCacheBook]]),
+    newWorldInfoEntryDefinition: { characterFilter: { default: [], type: 'array' } },
+    async saveWorldInfo(name, data, immediately) {
+      saveWorldInfoCalls += 1;
+      lastImmediateFlag = Boolean(immediately);
+      worldBooks.set(name, structuredClone(data));
+      this.worldInfoCache.set(name, structuredClone(data));
+    },
+  };
+  const host = {
+    context: () => chat.context,
+    currentChat: () => chat,
+    saveMetadata: async () => {},
+    async request(path, options) {
+      if (path === '/api/worldinfo/get') return structuredClone(worldBooks.get(options.body.name));
+      throw new Error(`unexpected request: ${path}`);
+    },
+  };
+  const storage = createStorage(host, () => ({ frequency: 3, autoEnableNewChats: true }), {
+    context: () => chat,
+    lightContext: () => chat,
+    alive: () => true,
+    cacheBridge,
+  });
+
+  const loaded = await storage.load(chat);
+  const saved = await storage.save(chat, { ...loaded.state, note: 'ST 1.20.1 正常保存' }, loaded);
+  assert.equal(saved.note, 'ST 1.20.1 正常保存');
+  assert.equal(saveWorldInfoCalls, 1, '应走宿主 saveWorldInfo(..., true) 立即写盘并取消残留防抖迁移计时器');
+  assert.equal(lastImmediateFlag, true);
+  const persisted = worldBooks.get('砚台记忆-宋仲庭-怀孕线');
+  assert.ok(Array.isArray(persisted.entries[0].characterFilter), 'ST 1.20.1 下应自动写出新版数组格式 characterFilter: []');
+  assert.ok(Array.isArray(persisted.entries[1].characterFilter));
+
+  // Genuine unsaved edit to a user entry in worldInfoCache MUST still be protected!
+  const dirtyCached = structuredClone(persisted);
+  dirtyCached.entries[2].content = '用户刚改但尚未保存的新设定';
+  cacheBridge.worldInfoCache.set('砚台记忆-宋仲庭-怀孕线', dirtyCached);
+  const loaded2 = await storage.load(chat);
+  await assert.rejects(
+    storage.save(chat, { ...loaded2.state, note: '不应覆盖未保存手改' }, loaded2),
+    /世界书存在尚未保存的修改/,
+  );
+});
+
+test('v0.5.5 heavy chats and mobile/TauriTavern skip megabyte /api/chats/get readback during save, opt-out, and rename', async () => {
+  const metadata = {};
+  const messages = [];
+  for (let i = 1; i <= 30; i++) {
+    messages.push(
+      { mes: `玩家第${i}轮长剧情消息`, is_user: true, name: '清砚', is_system: false },
+      { mes: `角色第${i}轮长剧情回复`, is_user: false, name: '宋仲庭', is_system: false },
+    );
+  }
+  const chat = {
+    key: 'chat-heavy-tt',
+    id: 'chat-heavy-tt',
+    name: '宋仲庭',
+    avatar: 'szt.png',
+    characterId: 0,
+    metadata,
+    context: {
+      chatMetadata: metadata,
+      characters: [{ avatar: 'szt.png', name: '宋仲庭', data: { extensions: { world: '' } } }],
+      extensionSettings: {},
+    },
+    messages,
+  };
+  const worldBooks = new Map();
+  let chatsGetCalls = 0;
+  let saveMetadataCalls = 0;
+  const host = {
+    context: () => chat.context,
+    currentChat: () => chat,
+    saveMetadata: async () => { saveMetadataCalls += 1; },
+    async request(path, options) {
+      if (path === '/api/chats/get') {
+        chatsGetCalls += 1;
+        throw new Error('Must NOT download full /api/chats/get on heavy chat or TT!');
+      }
+      if (path === '/api/worldinfo/get') return structuredClone(worldBooks.get(options?.body?.name) || { entries: {} });
+      if (path === '/api/worldinfo/edit') {
+        worldBooks.set(options.body.name, structuredClone(options.body.data));
+        return { ok: true };
+      }
+      if (path === '/api/worldinfo/delete') {
+        worldBooks.delete(options.body.name);
+        return { ok: true };
+      }
+      throw new Error(`unexpected request: ${path}`);
+    },
+  };
+  const cacheBridge = { worldInfoCache: new Map() };
+  const storage = createStorage(host, () => ({ frequency: 3, autoEnableNewChats: true }), {
+    context: () => chat,
+    lightContext: () => chat,
+    alive: () => true,
+    cacheBridge,
+  });
+
+  const loaded = await storage.load(chat);
+  await storage.save(chat, { ...loaded.state, enabled: true, note: '首次建书绑定' }, loaded);
+  assert.equal(chatsGetCalls, 0, '长聊天首次建书绑定绝不应整包拉回 /api/chats/get');
+  assert.ok(saveMetadataCalls >= 1);
+  assert.ok(chat.metadata.world_info.startsWith('砚台记忆-宋仲庭-'));
+
+  const renamed = await storage.renameBranchAndBook(chat, '重逢线');
+  assert.equal(renamed.book, '砚台记忆-宋仲庭-重逢线');
+  assert.equal(chatsGetCalls, 0, '长聊天改名同样不应整包拉回 /api/chats/get');
+});

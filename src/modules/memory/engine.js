@@ -234,10 +234,9 @@ const JDMEngine = (() => {
           const signatures = rounds.slice(0, memory.through + count).map(r => r.signature);
           const samePrefix = () => {
             if (epoch !== this.operationEpoch || !this.current(context.key)) return false;
-            const nowContext = this.a.context();
-            if (!nowContext) return false;
-            const now = C.roundsFrom(nowContext.messages, config.stripCardMemory !== false);
-            return signatures.every((signature, i) => now[i]?.signature === signature);
+            const msgs = this.a.rawMessages ? this.a.rawMessages() : this.a.context()?.messages;
+            if (!msgs) return false;
+            return C.matchesRoundPrefix(msgs, signatures);
           };
           await this.serial(async () => {
             if (!samePrefix()) throw new Error('剧情已改变，番外跳过记录未保存。');
@@ -275,8 +274,9 @@ const JDMEngine = (() => {
         const payload = await this.a.payload(config, messages);
         const before = () => {
           if (epoch !== this.operationEpoch || !this.current(context.key) || this.controller.signal.aborted) return false;
-          const now = C.roundsFrom(this.a.context().messages, config.stripCardMemory !== false);
-          return signatures.every((signature, i) => now[i]?.signature === signature);
+          const msgs = this.a.rawMessages ? this.a.rawMessages() : this.a.context()?.messages;
+          if (!msgs) return false;
+          return C.matchesRoundPrefix(msgs, signatures);
         };
         if (!before()) throw new Error('剧情已改变，本次没有发起请求。');
 

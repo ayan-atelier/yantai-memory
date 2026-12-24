@@ -1,7 +1,7 @@
 import C from './memory/core.js';
 import Engine from './memory/engine.js';
 import DEFAULT_PRESET from './memory/preset.js';
-import { createStorage, parseState, marker } from './memory/storage.js';
+import { createStorage, parseState, marker, isConstrainedMobileRuntime } from './memory/storage.js';
 import { createApi, MainAPI, getStMateHandle, readLocalKey, writeLocalKey } from './memory/api.js';
 import { prepareHistoryWindow, applyHistoryWindow, historyWindowStatus } from './memory/history-window.js';
 import { createSyncGate } from './memory/sync-gate.js';
@@ -283,9 +283,24 @@ export async function createMemory({ host, store, ui }) {
     return item;
   };
 
-  const capture = () => {
+  const lightChat = () => {
     const chat = host.currentChat();
-    if (!chat || chat.isGroup) return null;
+    return (!chat || chat.isGroup) ? null : chat;
+  };
+
+  const rawMessages = () => {
+    const chat = lightChat();
+    if (!chat) return [];
+    const msgs = chat.messages || [];
+    if (generation?.key === chat.key && ['regenerate', 'swipe'].includes(generation.type) && !msgs.at(-1)?.is_user) {
+      return msgs.slice(0, -1);
+    }
+    return msgs;
+  };
+
+  const capture = () => {
+    const chat = lightChat();
+    if (!chat) return null;
     const messages = (chat.messages || []).map(copyCapturedMessage);
     if (generation?.key === chat.key && ['regenerate', 'swipe'].includes(generation.type) && !messages.at(-1)?.is_user) {
       messages.pop();
@@ -303,14 +318,14 @@ export async function createMemory({ host, store, ui }) {
       if (dot) dot.dataset.kind = engine?.running ? 'busy' : kind;
       const run = target.querySelector('.yt-memory-run');
       const stop = target.querySelector('.yt-memory-stop');
-      if (run) run.disabled = !!engine?.running || !storage.confirmed.get(capture()?.key)?.state.enabled;
+      if (run) run.disabled = !!engine?.running || !storage.confirmed.get(lightChat()?.key)?.state.enabled;
       if (stop) stop.disabled = !engine?.running;
     }
   }
 
-  const storage = createStorage(host, config, { context: capture, alive: () => alive, isDirty: () => memoryDirty });
+  const storage = createStorage(host, config, { context: capture, lightContext: lightChat, alive: () => alive, isDirty: () => memoryDirty });
   const api = createApi(host);
-  const adapter = { ...storage, ...api, context: capture, key: () => capture()?.key, isGenerating: () => !!generation };
+  const adapter = { ...storage, ...api, context: capture, rawMessages, key: () => lightChat()?.key, isGenerating: () => !!generation };
   const engine = new Engine(adapter, config, report, {
     onAutoError({ chatKey, message }) {
       const dialogOpen = Boolean(globalThis.document?.getElementById('yt-memory-dialog')?.open);
@@ -2648,12 +2663,13 @@ export async function createMemory({ host, store, ui }) {
     const finished = generation;
     generation = null;
     historyPlan = null;
-    if (!finished || finished.stopped || finished.key !== capture()?.key) return;
+    if (!finished || finished.stopped || finished.key !== lightChat()?.key) return;
     gate.cancelScheduled();
+    const settleMs = isConstrainedMobileRuntime() ? 2400 : 900;
     gate.schedule(async () => {
-      const latest = capture();
+      const latest = lightChat();
       if (!alive || generation || finished.key !== latest?.key) return;
-      const last = latest.messages.at(-1);
+      const last = latest.messages?.at(-1);
       if (!last || last.is_user || last.is_system || !last.mes?.trim() || completionFingerprint(latest.messages) === finished.before) return;
       const memoryUpdated = await engine.run(false);
       if (memoryUpdated && config().assistantAutoCompress && !assistantRunning) {
@@ -2661,7 +2677,7 @@ export async function createMemory({ host, store, ui }) {
         catch (error) { report(`自动压缩未完成，原分卷记忆保留：${error.message}`, 'error'); }
       }
       if (pane === 'chat' || pane === 'records') await refresh();
-    }, () => alive && !generation && finished.key === capture()?.key, 900);
+    }, () => alive && !generation && finished.key === lightChat()?.key, settleMs);
   }));
 
   const changed = () => {
@@ -2696,7 +2712,7 @@ export async function createMemory({ host, store, ui }) {
     injectionText = '等待下一次生成校验注入状态';
     report('正在读取当前聊天记忆…');
     void syncRefresh().then(() => {
-      const view = storage.confirmed.get(capture()?.key);
+      const view = storage.confirmed.get(lightChat()?.key);
       if (view) {
         report(view.state.enabled ? '当前聊天记忆已就绪（按间隔自动归档）。' : '当前聊天记忆已暂停。');
       }
@@ -2707,14 +2723,14 @@ export async function createMemory({ host, store, ui }) {
 
   cleanups.push(host.on('WORLD_INFO_ACTIVATED', entries => {
     if (gate.paused()) return;
-    const current = capture(), loaded = current && storage.confirmed.get(current.key);
+    const current = lightChat(), loaded = current && storage.confirmed.get(current.key);
     if (!alive || generation?.stopped || !loaded?.state.enabled || storage.binding(current) !== loaded.book) return;
     applyHistoryWindow(historyPlan, entries, current.key, loaded.state.revision);
   }));
 
   cleanups.push(host.on('CHAT_COMPLETION_PROMPT_READY', ({ chat, dryRun } = {}) => {
     if (!dryRun) requireGenerationReady();
-    const current = capture(), loaded = current && storage.confirmed.get(current.key);
+    const current = lightChat(), loaded = current && storage.confirmed.get(current.key);
     if (dryRun || !Array.isArray(chat)) return;
     const text = chat.map(m => typeof m.content === 'string' ? m.content : JSON.stringify(m.content)).join('\n');
     if (historyPlan?.applied && (!loaded?.state.enabled || current?.key !== historyPlan.owner ||
@@ -2779,7 +2795,7 @@ export async function createMemory({ host, store, ui }) {
       target = null;
     },
     status() {
-      const view = storage.confirmed.get(capture()?.key);
+      const view = storage.confirmed.get(lightChat()?.key);
       return {
         running: !!engine.running,
         enabled: !!view?.state.enabled,

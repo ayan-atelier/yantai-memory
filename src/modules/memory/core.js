@@ -1,7 +1,7 @@
-/* 砚台 · 记忆插件核心确定性引擎（v0.5.4 · 原生兼容 OpenCode Go x-opencode-session 与自建反代自动重试） */
+/* 砚台 · 记忆插件核心确定性引擎（v0.5.5 · 全面适配 ST 1.20.1 世界书迁移 + TT/移动端收录内存大幅瘦身） */
 const JDMCore = (() => {
   'use strict';
-  const VERSION = '0.5.4';
+  const VERSION = '0.5.5';
   const MAX_PINNED_FACTS = 24;
   const DEFAULT_CHAPTER_SPAN = 24;
   const DEFAULT_MAX_AUTO_TRIM = 3;
@@ -16,7 +16,12 @@ const JDMCore = (() => {
   const IMPORTANCE = ['core', 'active', 'background'];
   const THREAD_STATES = ['open', 'blocked', 'resolved', 'dropped', 'superseded', 'dormant', 'unknown'];
 
-  const clone = value => JSON.parse(JSON.stringify(value));
+  const clone = value => {
+    if (typeof globalThis.structuredClone === 'function') {
+      try { return globalThis.structuredClone(value); } catch { /* fallback to JSON clone */ }
+    }
+    return JSON.parse(JSON.stringify(value));
+  };
   const isObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
   const uid = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 
@@ -115,6 +120,50 @@ const JDMCore = (() => {
     });
     finish();
     return rounds;
+  }
+
+  /**
+   * 轻量零清洗前缀校验：仅按与 roundsFrom 完全一致的轮次切分与原串哈希规则，
+   * 校验前 signatures.length 轮是否未被改动；不调用 clean() 正则、不拷贝全聊数组、命中即早停。
+   */
+  function matchesRoundPrefix(messages, signatures) {
+    if (!Array.isArray(signatures) || !signatures.length) return true;
+    const list = messages || [];
+    let prelude = [];
+    let current = null;
+    let roundIdx = 0;
+    const checkRound = () => {
+      if (!current || !current.some(m => m.role === 'assistant')) return true;
+      const all = roundIdx === 0 ? [...prelude, ...current] : current;
+      const source = all.map(m => ({ id: m.id, hash: hash(JSON.stringify([m.role, m.name, m.raw])) }));
+      const sig = hash(JSON.stringify(source));
+      prelude = [];
+      current = null;
+      if (sig !== signatures[roundIdx]) return false;
+      roundIdx += 1;
+      return true;
+    };
+    for (let id = 0; id < list.length; id++) {
+      const m = list[id];
+      if (isNonStoryMessage(m)) continue;
+      const message = { id, role: m.is_user ? 'user' : 'assistant', name: String(m.name || ''), raw: m.mes };
+      if (message.role === 'user') {
+        if (current?.some(x => x.role === 'assistant')) {
+          if (!checkRound()) return false;
+          if (roundIdx >= signatures.length) return true;
+        }
+        if (!current) current = [];
+        current.push(message);
+      } else if (current) {
+        current.push(message);
+      } else {
+        prelude.push(message);
+      }
+    }
+    if (roundIdx < signatures.length) {
+      if (!checkRound()) return false;
+    }
+    return roundIdx >= signatures.length;
   }
 
   function emptyState(owner) {
@@ -2624,6 +2673,7 @@ const JDMCore = (() => {
     isNonStoryMessage,
     isStandaloneDirective,
     roundsFrom,
+    matchesRoundPrefix,
     emptyState,
     emptyMemory,
     normalizePinnedFacts,
