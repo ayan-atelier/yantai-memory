@@ -285,3 +285,116 @@ test('v0.5.0 UI renders all 4 tabs cleanly (Overview + Health Card + Pinned Fact
     else globalThis.document = prevDoc;
   }
 });
+
+test('v0.5.8 跟随主 API 同站选模型改用自定义下拉（零 <datalist> 与 <label> 抢焦点），支持免键盘点选与关键词实时筛选', async () => {
+  const prevDoc = globalThis.document;
+  const hostSelect = new MiniEl('select');
+  hostSelect.id = 'model_custom_select';
+  for (const m of ['gpt-4o-mini', 'claude-3.8-sonnet', 'gemini-3.8-flash', 'deepseek-chat']) {
+    const o = new MiniEl('option');
+    o.value = m;
+    o.textContent = m;
+    hostSelect.append(o);
+  }
+  hostSelect.options = hostSelect.children;
+
+  globalThis.document = {
+    activeElement: null,
+    createElement: tag => new MiniEl(tag),
+    getElementById: id => (id === 'model_custom_select' ? hostSelect : null),
+    querySelector: sel => (sel === '#model_custom_select' ? hostSelect : null),
+    querySelectorAll: sel => (String(sel || '').includes('#model_custom_select') ? [hostSelect] : []),
+  };
+
+  try {
+    const metadata = {};
+    const chat = {
+      key: 'picker-chat',
+      id: '2026-12-28',
+      name: '测试角色',
+      avatar: 't.png',
+      characterId: 0,
+      metadata,
+      context: {
+        chatMetadata: metadata,
+        characters: [{ avatar: 't.png', name: '测试角色', data: { extensions: {} } }],
+        mainApi: 'openai',
+        chatCompletionSettings: { chat_completion_source: 'custom', custom_model: 'gpt-4o-mini' },
+        getChatCompletionModel: () => 'gpt-4o-mini',
+        ChatCompletionService: { presetToGeneratePayload: async () => ({}) },
+        updateWorldInfoList: async () => {},
+      },
+      messages: [],
+    };
+    const storeData = { memory: { v4ChapteredMigrated: true, apiMode: 'main', mainModelOverride: '' } };
+    const store = {
+      get: () => storeData,
+      async updateModule(k, patch) { storeData[k] = { ...(storeData[k] || {}), ...patch }; },
+    };
+    const host = {
+      context: () => chat.context,
+      currentChat: () => chat,
+      saveMetadata: async () => {},
+      toast: () => {},
+      download: () => {},
+      on: () => () => {},
+      async request() { return {}; },
+    };
+    const mod = await createMemory({ host, store, ui: { confirm: async () => true } });
+    const root = new MiniEl('div');
+    await mod.render(root);
+    const tabs = root.querySelectorAll('[role="tab"]');
+    await tabs[3].dispatch('click');
+
+    // 1) 严禁出现原生 <datalist>，且模型选择器容器必须是 DIV（绝不能是 <label> 抢回输入框焦点）
+    assert.equal(root.querySelectorAll('datalist').length, 0, '不得使用原生 <datalist> 导致 TT WebView 选不上');
+    const pickerWrap = root.querySelector('.yt-model-picker');
+    assert.ok(pickerWrap, '应渲染自定义模型选择器容器');
+    assert.equal(pickerWrap.tagName, 'DIV', '模型选择器外层必须为 DIV，禁止使用 LABEL 触发点击回焦');
+
+    const input = pickerWrap.querySelector('.yt-model-picker-input');
+    const toggleBtn = pickerWrap.querySelector('.yt-model-picker-toggle');
+    const listEl = pickerWrap.querySelector('.yt-model-picker-list');
+    assert.ok(input && toggleBtn && listEl);
+    assert.equal(input.getAttribute('list'), null, '输入框不得绑定 list 属性');
+    assert.equal(listEl.hidden, true, '初始态列表收起');
+
+    let blurCount = 0;
+    input.blur = () => { blurCount += 1; };
+
+    // 2) 直接点右侧「选模型」展开全部 4 个模型（不唤起键盘，自动 blur）
+    await toggleBtn.dispatch('click');
+    assert.equal(listEl.hidden, false);
+    assert.equal(listEl.querySelectorAll('.yt-model-option').length, 4);
+    assert.ok(blurCount >= 1);
+
+    // 3) 输入 "3.8" 实时筛选出 2 个匹配模型
+    input.value = '3.8';
+    await input.dispatch('input');
+    const filteredOpts = listEl.querySelectorAll('.yt-model-option');
+    assert.equal(filteredOpts.length, 2, '输入 3.8 应精准筛选出 2 个含 3.8 的模型');
+    assert.deepEqual(
+      filteredOpts.map(b => b.textContent),
+      ['claude-3.8-sonnet', 'gemini-3.8-flash'],
+    );
+
+    // 4) 轻点筛选结果即可直接选中、收起列表并退掉软键盘
+    const beforeBlur = blurCount;
+    await filteredOpts[1].dispatch('click');
+    assert.equal(input.value, 'gemini-3.8-flash', '点选后输入框必须稳定写入目标模型名');
+    assert.equal(listEl.hidden, true, '选中后下拉列表应自动收起');
+    assert.ok(blurCount > beforeBlur, '选中后应主动 blur 退掉移动端软键盘');
+
+    // 5) 点击「清空」一键恢复留空沿用主模型
+    const clearBtn = pickerWrap.querySelector('.yt-model-picker-clear');
+    assert.equal(clearBtn.hidden, false);
+    await clearBtn.dispatch('click');
+    assert.equal(input.value, '');
+    assert.equal(clearBtn.hidden, true);
+
+    mod.destroy();
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+  }
+});

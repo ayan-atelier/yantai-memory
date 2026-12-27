@@ -1,7 +1,7 @@
-/* 砚台 · 记忆插件核心确定性引擎（v0.5.7 · 屏蔽后台副请求误覆写校验 + 旧版酒馆兼容直注兜底 + 分阶段精准排障提示） */
+/* 砚台 · 记忆插件核心确定性引擎（v0.5.8 · 修复 TT/移动端跟随主 API 选模型受原生 datalist 与 label 抢焦点无法点选的问题） */
 const JDMCore = (() => {
   'use strict';
-  const VERSION = '0.5.7';
+  const VERSION = '0.5.8';
   const MAX_PINNED_FACTS = 24;
   const DEFAULT_CHAPTER_SPAN = 24;
   const DEFAULT_MAX_AUTO_TRIM = 3;

@@ -2253,20 +2253,171 @@ export async function createMemory({ host, store, ui }) {
     } catch (error) {
       mainBox.append(node('p', error.message, 'yt-notice'));
     }
-    const overrideField = inputField('同站指定记忆轻量模型（可选，留空沿用主模型）', current.mainModelOverride || '', 'text');
-    overrideField.input.placeholder = '可点选或手填同站轻量模型，无需另填密钥';
+
+    // 严禁使用 <label> 包裹 + 原生 <datalist>：在 Android/iOS TauriTavern WebView 的 <dialog> 内，
+    // 原生 <datalist> 点选会被 <label>/输入框重新抢回焦点并反复弹出软键盘导致根本选不上。
+    // 改用独立 <div> 容器 + 自定义内联筛选下拉列表：点「选模型」免弹键盘直接点选，输入关键词即时筛选、轻点即选中并收起键盘。
     const hostModels = MainAPI.availableHostModels(host.context());
-    if (hostModels.length) {
-      const listId = 'yt-mem-host-models';
-      const datalist = node('datalist');
-      datalist.id = listId;
-      hostModels.forEach(m => { const opt = node('option'); opt.value = m; datalist.append(opt); });
-      overrideField.input.setAttribute('list', listId);
-      overrideField.wrap.append(datalist);
-    }
-    overrideField.input.addEventListener('input', () => {
-      draftSettings = { ...(draftSettings || {}), mainModelOverride: overrideField.input.value };
+    const overrideWrap = node('div', undefined, 'yt-field yt-model-picker');
+    overrideWrap.append(node('span', '同站指定记忆轻量模型（可选，留空沿用主模型）', 'yt-field-label'));
+    const overrideRow = node('div', undefined, 'yt-model-row');
+    const overrideInput = node('input', undefined, 'yt-input yt-model-picker-input');
+    overrideInput.type = 'text';
+    overrideInput.value = current.mainModelOverride || '';
+    overrideInput.autocomplete = 'off';
+    overrideInput.spellcheck = false;
+    overrideInput.setAttribute('autocorrect', 'off');
+    overrideInput.setAttribute('autocapitalize', 'off');
+    overrideInput.placeholder = hostModels.length
+      ? '输入关键词筛选或手填模型，也可点右侧展开点选'
+      : '手填同站轻量模型名，无需另填密钥';
+
+    const overrideClearBtn = node('button', '清空', 'yt-button yt-btn-mini yt-model-picker-clear');
+    overrideClearBtn.type = 'button';
+    overrideClearBtn.title = '清空指定模型，恢复沿用主对话模型';
+    overrideClearBtn.hidden = !overrideInput.value.trim();
+
+    let pickerOpen = false;
+    let pickerToggleBtn = null;
+    let pickerListEl = null;
+
+    const syncClearBtn = () => {
+      overrideClearBtn.hidden = !overrideInput.value.trim();
+    };
+
+    const syncPickerToggleText = () => {
+      if (!pickerToggleBtn) return;
+      pickerToggleBtn.textContent = pickerOpen ? '收起 ▴' : `选模型 (${hostModels.length}) ▾`;
+      pickerToggleBtn.setAttribute('aria-expanded', String(pickerOpen));
+    };
+
+    const renderPickerList = (filterRaw = '') => {
+      if (!pickerListEl) return;
+      pickerListEl.hidden = !pickerOpen;
+      if (!pickerOpen) {
+        pickerListEl.replaceChildren();
+        return;
+      }
+      pickerListEl.replaceChildren();
+      const tokens = String(filterRaw || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const curVal = overrideInput.value.trim();
+      const matched = tokens.length
+        ? hostModels.filter(m => {
+            const lower = m.toLowerCase();
+            return tokens.every(t => lower.includes(t));
+          })
+        : hostModels;
+
+      const meta = node(
+        'div',
+        tokens.length
+          ? `匹配 ${matched.length} / ${hostModels.length} 个模型（轻点即选中）`
+          : `共 ${hostModels.length} 个可选模型（轻点直接选中，无需键盘）`,
+        'yt-model-picker-meta',
+      );
+      pickerListEl.append(meta);
+
+      if (!matched.length) {
+        pickerListEl.append(node('div', '列表无匹配项，可直接按上方手填模型名保存。', 'yt-model-picker-empty'));
+        return;
+      }
+
+      const MAX_SHOW = 120;
+      const slice = matched.slice(0, MAX_SHOW);
+      for (const m of slice) {
+        const optBtn = node('button', m, `yt-model-option${m === curVal ? ' is-selected' : ''}`);
+        optBtn.type = 'button';
+        optBtn.dataset.modelId = m;
+        // 阻止 mousedown/pointerdown 抢焦点抖动，但保留移动端滚动流畅，在 click 时精准写入并 blur 退键盘
+        optBtn.addEventListener('mousedown', evt => {
+          evt.preventDefault?.();
+        });
+        optBtn.addEventListener('click', evt => {
+          evt.preventDefault?.();
+          evt.stopPropagation?.();
+          overrideInput.value = m;
+          draftSettings = { ...(draftSettings || {}), mainModelOverride: m };
+          pickerOpen = false;
+          syncClearBtn();
+          syncPickerToggleText();
+          renderPickerList('');
+          try {
+            overrideInput.blur?.();
+          } catch {
+            // ignore
+          }
+        });
+        pickerListEl.append(optBtn);
+      }
+
+      if (matched.length > MAX_SHOW) {
+        pickerListEl.append(
+          node('div', `还有 ${matched.length - MAX_SHOW} 个模型未展开，可在上方输入关键词缩小范围。`, 'yt-model-picker-empty'),
+        );
+      }
+    };
+
+    overrideInput.addEventListener('input', () => {
+      draftSettings = { ...(draftSettings || {}), mainModelOverride: overrideInput.value };
+      syncClearBtn();
+      if (hostModels.length) {
+        pickerOpen = true;
+        syncPickerToggleText();
+        renderPickerList(overrideInput.value);
+      }
     });
+
+    overrideClearBtn.addEventListener('mousedown', evt => evt.preventDefault?.());
+    overrideClearBtn.addEventListener('click', evt => {
+      evt.preventDefault?.();
+      evt.stopPropagation?.();
+      overrideInput.value = '';
+      draftSettings = { ...(draftSettings || {}), mainModelOverride: '' };
+      syncClearBtn();
+      if (pickerOpen) renderPickerList('');
+      try {
+        overrideInput.blur?.();
+      } catch {
+        // ignore
+      }
+    });
+
+    overrideRow.append(overrideInput, overrideClearBtn);
+
+    if (hostModels.length) {
+      pickerToggleBtn = node('button', `选模型 (${hostModels.length}) ▾`, 'yt-button yt-btn-mini yt-model-picker-toggle');
+      pickerToggleBtn.type = 'button';
+      pickerToggleBtn.setAttribute('aria-expanded', 'false');
+      pickerToggleBtn.addEventListener('mousedown', evt => evt.preventDefault?.());
+      pickerToggleBtn.addEventListener('click', evt => {
+        evt.preventDefault?.();
+        evt.stopPropagation?.();
+        pickerOpen = !pickerOpen;
+        syncPickerToggleText();
+        if (pickerOpen) {
+          try {
+            overrideInput.blur?.();
+          } catch {
+            // ignore
+          }
+          // 点右侧展开按钮时展示全量列表（若输入框里已是完整已选模型，不再把自己当过滤词筛成 1 条）
+          const raw = overrideInput.value.trim();
+          const filterForOpen = raw && !hostModels.includes(raw) ? raw : '';
+          renderPickerList(filterForOpen);
+        } else {
+          renderPickerList('');
+        }
+      });
+      overrideRow.append(pickerToggleBtn);
+
+      pickerListEl = node('div', undefined, 'yt-model-picker-list');
+      pickerListEl.hidden = true;
+      overrideWrap.append(overrideRow, pickerListEl);
+    } else {
+      overrideWrap.append(overrideRow);
+    }
+
+    const overrideField = { wrap: overrideWrap, input: overrideInput };
     mainBox.append(overrideField.wrap);
     connSec.append(mainBox);
 
