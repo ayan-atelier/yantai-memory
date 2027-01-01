@@ -765,3 +765,100 @@ test('v0.5.2 streaming keepalive: custom & main API default stream:true, parses 
   assert.doesNotMatch(errTest.errorMessage, /sk-leak-123/);
   assert.match(errTest.hint, /鉴权未通过/);
 });
+
+test('v0.5.9 skipLatestRound keeps the newest round buffered for free rerolling until next user turn arrives', async () => {
+  const books = new Map();
+  const metadata = {};
+  const chat = {
+    key: 'chat-skip-latest',
+    id: '2027-01-02',
+    name: '林深',
+    avatar: 'linshen.png',
+    characterId: 0,
+    metadata,
+    context: {
+      chatMetadata: metadata,
+      characters: [{ avatar: 'linshen.png', name: '林深', data: { extensions: { world: '' } } }],
+      updateWorldInfoList: async () => {},
+    },
+    messages: [
+      { mes: '开场白', is_user: false, name: '林深', is_system: false },
+      { mes: 'u1', is_user: true, name: '玩家' }, { mes: 'a1', is_user: false, name: '林深' },
+      { mes: 'u2', is_user: true, name: '玩家' }, { mes: 'a2', is_user: false, name: '林深' },
+      { mes: 'u3', is_user: true, name: '玩家' }, { mes: 'a3-随机事件旧版', is_user: false, name: '林深' },
+    ],
+  };
+  const host = {
+    context: () => chat.context,
+    currentChat: () => chat,
+    saveMetadata: async () => {},
+    async request(url, { body }) {
+      if (url === '/api/worldinfo/get') return structuredClone(books.get(body.name) || { entries: {} });
+      if (url === '/api/worldinfo/edit') { books.set(body.name, structuredClone(body.data)); return { ok: true }; }
+      if (url === '/api/chats/get') return [{ chat_metadata: structuredClone(metadata) }];
+      return { ok: true };
+    },
+  };
+  const cfg = () => ({
+    apiMode: 'custom',
+    frequency: 3,
+    batchSize: 10,
+    chapterSpan: 24,
+    historyRounds: 5,
+    depth: 12,
+    maxInputChars: 200000,
+    timeoutSeconds: 60,
+    autoEnableNewChats: true,
+    skipLatestRound: true,
+    preset: '测试预设',
+  });
+  const storage = createStorage(host, cfg, { context: () => chat, alive: () => true, cacheBridge: { worldInfoCache: new Map() } });
+  const sentPrompts = [];
+  const adapter = {
+    ...storage,
+    context: () => chat,
+    key: () => chat.key,
+    isGenerating: () => false,
+    async payload(_c, messages) { return { messages }; },
+    async request(payload) {
+      const text = payload.messages.map(m => m.content).join('\n');
+      sentPrompts.push(text);
+      const isFirst = sentPrompts.length === 1;
+      const roundsOut = isFirst ? [1, 2, 3] : [4];
+      return JSON.stringify({
+        events: roundsOut.map(r => ({ round: r, description: `总结第${r}轮` })),
+        chapterTitle: '测试卷',
+        chapterSummary: '主线摘要',
+        threads: { upsert: [], resolve: [] },
+      });
+    },
+  };
+  const engine = new Engine(adapter, cfg, () => {});
+
+  // 第 3 轮刚结束：因开启 skipLatestRound，可用满轮数仅 2 (< frequency 3)，绝不提前总结第 3 轮！
+  assert.equal(await engine.run(false), false, '第 3 轮刚出字时必须留作重 Roll 缓冲不触发自动整理');
+  assert.equal(sentPrompts.length, 0);
+
+  // 玩家重 Roll 改掉了第 3 轮，接着满意并发送第 4 轮
+  chat.messages[6] = { mes: 'a3-重Roll满意版', is_user: false, name: '林深' };
+  chat.messages.push(
+    { mes: 'u4', is_user: true, name: '玩家' },
+    { mes: 'a4-最新楼', is_user: false, name: '林深' },
+  );
+
+  // 第 4 轮结束后触发自动整理：仅整理已确认的 1~3 轮（带重 Roll 后新版内容），第 4 轮绝不送入提示词！
+  assert.equal(await engine.run(false), true, '第 4 轮结束后应自动整理已定稿的前 3 轮');
+  assert.equal(sentPrompts.length, 1);
+  assert.match(sentPrompts[0], /a3-重Roll满意版/);
+  assert.doesNotMatch(sentPrompts[0], /a3-随机事件旧版/);
+  assert.doesNotMatch(sentPrompts[0], /a4-最新楼/);
+  const snap = await engine.sync();
+  assert.equal(snap.memory.through, 3, '仅应总结至第 3 轮，最新第 4 轮保持未总结供自由重 Roll');
+
+  // 玩家主动点「立即整理」（manual=true）时允许手动把最新第 4 轮也整理进去
+  assert.equal(await engine.run(true), true);
+  assert.equal(sentPrompts.length, 2);
+  assert.match(sentPrompts[1], /a4-最新楼/);
+  const snapManual = await engine.sync();
+  assert.equal(snapManual.memory.through, 4, '手动点立即整理应允许归档最新一轮');
+});

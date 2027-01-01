@@ -32,6 +32,7 @@ export const MEMORY_DEFAULTS = Object.freeze({
   extraBody: '{}',
   preset: DEFAULT_PRESET,
   autoEnableNewChats: true,
+  skipLatestRound: false,
   assistantAutoCompress: false,
   assistantWarnTokens: 8000,
   assistantAutoTokens: 12000,
@@ -230,6 +231,7 @@ export function validateConfig(candidate) {
   if (!['main', 'st_mate_aux', 'custom'].includes(next.apiMode)) throw new Error('请选择有效的记忆连接方式。');
   next.mainModelOverride = String(next.mainModelOverride || '').trim().slice(0, 200);
   next.autoEnableNewChats = next.autoEnableNewChats !== false;
+  next.skipLatestRound = Boolean(next.skipLatestRound);
   next.assistantAutoCompress = Boolean(next.assistantAutoCompress);
   for (const [key, [label, min, max]] of Object.entries(NUMERIC_FIELDS)) {
     next[key] = Number(next[key]);
@@ -807,18 +809,25 @@ export async function createMemory({ host, store, ui }) {
       healthTone = 'ok';
       healthTitle = `已记住前 ${memory.through} 轮 · 自动护航中`;
       const parts = [];
+      const autoEligiblePending = cfg.skipLatestRound ? Math.max(0, pending - 1) : pending;
       if (omittedRounds > 0) parts.push(`发给 AI 已自动省掉前 ${omittedRounds} 轮旧文`);
-      if (pending >= cfg.frequency) parts.push(`当前有 ${pending} 轮待归档`);
-      else if (pending > 0) parts.push(`再聊 ${cfg.frequency - pending} 轮自动整理`);
-      else parts.push(`保留最近 ${cfg.historyRounds} 轮完整原文`);
+      if (autoEligiblePending >= cfg.frequency) parts.push(`当前有 ${pending} 轮待归档`);
+      else if (pending > 0) {
+        parts.push(
+          cfg.skipLatestRound
+            ? `再聊 ${cfg.frequency - autoEligiblePending} 轮自动整理（最新 1 轮留重 Roll 缓冲）`
+            : `再聊 ${cfg.frequency - pending} 轮自动整理`,
+        );
+      } else parts.push(`保留最近 ${cfg.historyRounds} 轮完整原文`);
       if (pinnedCount > 0) parts.push(`${pinnedCount} 条置顶铁律常驻`);
       healthSub = parts.join(' · ');
     } else {
       healthTone = 'ok';
       healthTitle = `记忆护航已就绪 · 满 ${cfg.frequency} 轮自动建档`;
-      const left = Math.max(0, cfg.frequency - rounds.length);
+      const autoReadyRounds = cfg.skipLatestRound ? Math.max(0, rounds.length - 1) : rounds.length;
+      const left = Math.max(0, cfg.frequency - autoReadyRounds);
       healthSub = left > 0
-        ? `已聊 ${rounds.length} 轮，再聊 ${left} 轮首次整理${pinnedCount > 0 ? ` · ${pinnedCount} 条置顶铁律已生效` : ''}（0 轮看卡不空建世界书）`
+        ? `已聊 ${rounds.length} 轮，再聊 ${left} 轮首次整理${cfg.skipLatestRound ? '（留最新 1 轮重 Roll 缓冲）' : ''}${pinnedCount > 0 ? ` · ${pinnedCount} 条置顶铁律已生效` : ''}（0 轮看卡不空建世界书）`
         : `已有 ${rounds.length} 轮可整理，下轮结束自动归档或点下方立即整理`;
     }
 
@@ -2571,7 +2580,12 @@ export async function createMemory({ host, store, ui }) {
       draftSettings = { ...(draftSettings || {}), autoEnableNewChats: autoEnable.input.checked };
     });
     controls.autoEnableNewChats = autoEnable.input;
-    cadenceSec.append(autoEnable.wrap);
+    const skipLatestToggle = toggle('暂不总结最新一轮（留 1 轮重 Roll 缓冲，发送下一句后再归档）', Boolean(current.skipLatestRound), () => {
+      draftSettings = { ...(draftSettings || {}), skipLatestRound: skipLatestToggle.input.checked };
+      syncCadenceVisuals();
+    });
+    controls.skipLatestRound = skipLatestToggle.input;
+    cadenceSec.append(autoEnable.wrap, skipLatestToggle.wrap);
 
     const activePresetId = detectCadencePreset(current);
     const presetGrid = node('div', undefined, 'yt-preset-grid');
@@ -2590,7 +2604,8 @@ export async function createMemory({ host, store, ui }) {
         btn.classList.toggle('is-active', id === matched);
         btn.setAttribute('aria-pressed', String(id === matched));
       }
-      summaryLine.textContent = `当前方案：每 ${snap.frequency} 轮自动整理 · 保留最近 ${snap.historyRounds} 轮原文 · 每满 ${snap.chapterSpan} 轮封存一卷${matched === 'custom' ? '（自定义数字）' : ''}`;
+      const skipNote = controls.skipLatestRound?.checked ? ' · 留最新 1 轮重 Roll 缓冲' : '';
+      summaryLine.textContent = `当前方案：每 ${snap.frequency} 轮自动整理 · 保留最近 ${snap.historyRounds} 轮原文 · 每满 ${snap.chapterSpan} 轮封存一卷${skipNote}${matched === 'custom' ? '（自定义数字）' : ''}`;
     };
 
     for (const preset of CADENCE_PRESETS) {
@@ -2647,6 +2662,7 @@ export async function createMemory({ host, store, ui }) {
         extraBody: controls.extraBody.value.trim(),
         preset: controls.preset.value.trim(),
         autoEnableNewChats: controls.autoEnableNewChats.checked,
+        skipLatestRound: controls.skipLatestRound.checked,
         assistantAutoCompress: controls.assistantAutoCompress.checked,
       };
       for (const key of Object.keys(NUMERIC_FIELDS)) next[key] = controls[key].value;

@@ -219,7 +219,9 @@ const JDMEngine = (() => {
           this.report('自动整理已手动暂停，点“立即整理”成功后恢复。');
           return false;
         }
-        const pending = rounds.slice(memory.through);
+        const rawPending = rounds.slice(memory.through);
+        const skipLatestActive = !manual && Boolean(config.skipLatestRound) && rawPending.length > 0;
+        const pending = skipLatestActive ? rawPending.slice(0, -1) : rawPending;
         if (!pending.length && !state.note) {
           if (manual) this.report('记忆已是最新，无需调用模型。');
           return false;
@@ -314,8 +316,14 @@ const JDMEngine = (() => {
         const sealedNotice = delta.sealedChapter
           ? `（第 ${delta.sealedChapter.index} 卷「第 ${delta.sealedChapter.fromRound}—${delta.sealedChapter.toRound} 轮」已封存锁定）`
           : '';
+        const remainingAfter = rawPending.length - batch.length;
+        const tailNote = remainingAfter > 0
+          ? (skipLatestActive && remainingAfter === 1
+            ? '最新 1 轮已留作重 Roll 缓冲，发送下一句后再归档。'
+            : `尚有 ${remainingAfter} 轮积压待补。`)
+          : '后续对话将自动携带最新记忆。';
         this.report(
-          `已整理至第 ${newThrough} 轮${sealedNotice}。${pending.length > batch.length ? `尚有 ${pending.length - batch.length} 轮积压待补。` : '后续对话将自动携带最新记忆。'}`,
+          `已整理至第 ${newThrough} 轮${sealedNotice}。${tailNote}`,
           'success',
         );
         this.hooks.onRunSuccess?.({ chatKey: context.key, manual, through: newThrough });

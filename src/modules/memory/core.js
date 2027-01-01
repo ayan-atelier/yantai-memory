@@ -1,7 +1,7 @@
-/* 砚台 · 记忆插件核心确定性引擎（v0.5.8 · 修复 TT/移动端跟随主 API 选模型受原生 datalist 与 label 抢焦点无法点选的问题） */
+/* 砚台 · 记忆插件核心确定性引擎（v0.5.9 · 记忆备份被外力删减轮次时自动自愈不锁死 + 可选暂不总结最新一轮留 1 轮重 Roll 缓冲） */
 const JDMCore = (() => {
   'use strict';
-  const VERSION = '0.5.8';
+  const VERSION = '0.5.9';
   const MAX_PINNED_FACTS = 24;
   const DEFAULT_CHAPTER_SPAN = 24;
   const DEFAULT_MAX_AUTO_TRIM = 3;
@@ -1543,6 +1543,7 @@ const JDMCore = (() => {
   function validateHistoryList(rawHistory, owner = '') {
     const tempState = { ...emptyState(owner), history: [] };
     let through = 0;
+    let repaired = false;
     for (const batch of rawHistory) {
       if (!batch || !Array.isArray(batch.sources) || !batch.sources.every(x => typeof x === 'string') || typeof batch.prefix !== 'string') {
         throw new Error('备份来源记录不完整。');
@@ -1563,26 +1564,85 @@ const JDMCore = (() => {
       const old = materialize(tempState);
       const persistedIds = (batch.delta?.threads?.upsert || []).filter(t => !old.threads.some(x => x.id === t.id));
       const syntheticOld = { ...old, threads: [...old.threads, ...persistedIds] };
-      const delta = validateDelta(batch.delta, syntheticOld, batch.sources.map((_, i) => through + i + 1), 'restore');
+      // 容错自愈：若第三方插件或手动编辑直接删减了世界书记忆备份中的部分轮次记录（例如 sources 为 3 轮但 events 仅剩 2 条），
+      // 读取旧备份时自动按有效事件裁齐 sources 并重新对齐连续轮次，避免整份存档的记忆面板与保存配置全部卡死。
+      let effectiveSources = [...batch.sources];
+      let effectiveDelta = batch.delta;
+      if (
+        isObject(effectiveDelta) &&
+        Array.isArray(effectiveDelta.events) &&
+        effectiveSources.length > 0 &&
+        effectiveDelta.events.length !== effectiveSources.length
+      ) {
+        const cleanEvents = effectiveDelta.events
+          .filter(ev => isObject(ev))
+          .slice(0, effectiveSources.length)
+          .map((ev, idx) => ({ ...ev, round: through + idx + 1 }));
+        if (cleanEvents.length === 0) {
+          repaired = true;
+          continue;
+        }
+        effectiveSources = effectiveSources.slice(0, cleanEvents.length);
+        effectiveDelta = { ...effectiveDelta, events: cleanEvents };
+        const nextEndRound = through + cleanEvents.length;
+        if (isObject(effectiveDelta.openChapter) && Number(effectiveDelta.openChapter.toRound) > nextEndRound) {
+          effectiveDelta.openChapter = {
+            ...effectiveDelta.openChapter,
+            toRound: Math.max(Number(effectiveDelta.openChapter.fromRound) || 1, nextEndRound),
+          };
+        }
+        if (isObject(effectiveDelta.sealedChapter) && Number(effectiveDelta.sealedChapter.toRound) > nextEndRound) {
+          effectiveDelta.sealedChapter = {
+            ...effectiveDelta.sealedChapter,
+            toRound: Math.max(Number(effectiveDelta.sealedChapter.fromRound) || 1, nextEndRound),
+          };
+        }
+        repaired = true;
+      }
+      const expectedRounds = effectiveSources.map((_, i) => through + i + 1);
+      let delta;
+      try {
+        delta = validateDelta(effectiveDelta, syntheticOld, expectedRounds, 'restore');
+      } catch (err) {
+        if (
+          repaired &&
+          isObject(effectiveDelta) &&
+          Array.isArray(effectiveDelta.events) &&
+          effectiveDelta.events.length === effectiveSources.length
+        ) {
+          const shiftedEvents = effectiveDelta.events.map((ev, idx) =>
+            isObject(ev) ? { ...ev, round: through + idx + 1 } : ev,
+          );
+          delta = validateDelta(
+            { ...effectiveDelta, events: shiftedEvents },
+            syntheticOld,
+            expectedRounds,
+            'restore',
+          );
+        } else {
+          throw err;
+        }
+      }
       tempState.history.push({
         id: String(batch.id || uid()),
         at: String(batch.at || ''),
-        sources: [...batch.sources],
+        sources: effectiveSources,
         prefix: batch.prefix,
         note: String(batch.note || ''),
         delta,
       });
-      through += batch.sources.length;
+      through += effectiveSources.length;
     }
-    return { history: tempState.history, through };
+    return { history: tempState.history, through, repaired };
   }
 
   function validateState(input) {
     if (!input || input.schema !== 1 || typeof input.owner !== 'string' || !Array.isArray(input.history)) {
       throw new Error('不是此版本的记忆备份。');
     }
-    const compact = normalizeCompactRecord(input.compact);
-    const { history } = validateHistoryList(input.history, input.owner);
+    const { history, through, repaired } = validateHistoryList(input.history, input.owner);
+    const rawCompact = normalizeCompactRecord(input.compact);
+    const compact = rawCompact && (!repaired || rawCompact.through <= through) ? rawCompact : null;
 
     let vault = null;
     if (isObject(input.vault) && Array.isArray(input.vault.history) && input.vault.history.length > 0) {
@@ -1603,13 +1663,16 @@ const JDMCore = (() => {
       }
     }
 
+    const rawLastError = String(input.lastError || '');
+    const cleanedLastError = repaired && rawLastError.includes('与待整理轮数') ? '' : rawLastError;
+
     return {
       ...emptyState(input.owner),
       revision: String(input.revision || ''),
       enabled: !!input.enabled,
       note: String(input.note || ''),
-      pausedByUser: !!input.pausedByUser || (!!input.pausedOnError && input.lastError === '已停止整理。旧记忆保留，不会自动重试。'),
-      lastError: String(input.lastError || ''),
+      pausedByUser: !!input.pausedByUser || (!!input.pausedOnError && rawLastError === '已停止整理。旧记忆保留，不会自动重试。'),
+      lastError: cleanedLastError,
       compact,
       holdMismatch: !!input.holdMismatch,
       vault,

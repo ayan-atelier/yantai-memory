@@ -452,7 +452,7 @@ export function createStorage(host, configuration, runtime = {}) {
     // A new chat stays auto-enabled from Round 0 through its first batch (`<= max(freq, 5)`)
     // AND latches `AUTO_ENABLE_OPT_IN` in chat_metadata so even longer frequencies or retries stay enabled!
     // Meanwhile, ancient unbound archives (> max(freq, 5) rounds that were never latched) are not unexpectedly auto-run.
-    const eligibleNewChat = autoLatched || completedRounds <= Math.max(freq, 5);
+    const eligibleNewChat = autoLatched || completedRounds <= Math.max(freq + (cfg.skipLatestRound ? 1 : 0), 5);
     const autoEnabled = !stored && !book && !legacy && !autoDisabled && (autoLatched || (eligibleNewChat && cfg.autoEnableNewChats !== false));
     if (autoEnabled && metadata && typeof metadata === 'object' && !metadata[AUTO_ENABLE_OPT_IN]) {
       metadata[AUTO_ENABLE_OPT_IN] = true;

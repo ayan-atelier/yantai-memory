@@ -688,7 +688,7 @@ test('v0.5.5 matchesRoundPrefix verifies round prefix identically to roundsFrom 
   const fs = await import('node:fs');
   const manifest = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
   assert.equal(C.VERSION, manifest.version);
-  assert.equal(C.VERSION, '0.5.8');
+  assert.equal(C.VERSION, '0.5.9');
   const raw = [
     { mes: '开场白', is_user: false, name: '宋仲庭', is_system: false },
     { mes: '欢迎提示', is_user: false, name: 'System', is_system: true, extra: { type: 'welcome' } },
@@ -717,4 +717,46 @@ test('v0.5.5 matchesRoundPrefix verifies round prefix identically to roundsFrom 
 
   // Truncating below required prefix fails
   assert.equal(C.matchesRoundPrefix(raw.slice(0, 4), sigs2), false);
+});
+
+test('v0.5.9 validateState self-heals externally trimmed batch events (sources=3 vs events=2) without locking archive', () => {
+  const rounds = C.roundsFrom([
+    msg('u1', true), msg('a1', false),
+    msg('u2', true), msg('a2', false),
+    msg('u3', true), msg('a3', false),
+  ]);
+  const state = { ...C.emptyState('chat-heal'), enabled: true };
+  const old = C.materialize(state);
+  const delta = C.validateDelta({
+    events: [
+      { round: 1, description: '第1轮事件' },
+      { round: 2, description: '第2轮事件' },
+      { round: 3, description: '第3轮事件（将被外力删掉）' },
+    ],
+    chapterTitle: '初遇',
+    chapterSummary: '三人初遇。',
+    threads: { upsert: [{ id: 't1', kind: '暗线', importance: 'core', content: '神秘钥匙下落不明', status: '待查' }], resolve: [] },
+  }, old, [1, 2, 3], 'b1');
+  const batch = C.makeBatch(delta, rounds, 0, '');
+  state.history.push(batch);
+
+  // 模拟第三方插件直接删除世界书备份里最新一轮事件：sources 仍有 3 条，但 delta.events 只剩 2 条
+  const corrupted = JSON.parse(JSON.stringify(state));
+  corrupted.history[0].delta.events.pop();
+  corrupted.lastError = '记忆备份无法读取：新增记录数量（2）与待整理轮数（3）不一致，未保存。';
+
+  const healed = C.validateState(corrupted);
+  assert.equal(healed.history.length, 1);
+  assert.equal(healed.history[0].sources.length, 2, '自愈后 sources 应自动裁齐至 2 轮');
+  assert.equal(healed.lastError, '', '自愈后应清除旧的轮数不一致报错');
+  const mem = C.materialize(healed);
+  assert.equal(mem.through, 2, '已记轮数安全回到第 2 轮，第 3 轮重新变为待整理');
+  assert.equal(mem.events.length, 2);
+  assert.equal(mem.threads.length, 1, '已有线索/线程完整保留');
+
+  // smartReconcile 应能自动重锚定并触发持久化，绝不丢记忆也不卡死
+  const rec = C.smartReconcile(healed, rounds);
+  assert.equal(rec.changed, true);
+  assert.equal(rec.action, 'reanchored');
+  assert.equal(rec.newThrough, 2);
 });
