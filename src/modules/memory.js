@@ -33,6 +33,7 @@ export const MEMORY_DEFAULTS = Object.freeze({
   preset: DEFAULT_PRESET,
   autoEnableNewChats: true,
   skipLatestRound: false,
+  autoAlignOnDelete: true,
   assistantAutoCompress: false,
   assistantWarnTokens: 8000,
   assistantAutoTokens: 12000,
@@ -232,6 +233,7 @@ export function validateConfig(candidate) {
   next.mainModelOverride = String(next.mainModelOverride || '').trim().slice(0, 200);
   next.autoEnableNewChats = next.autoEnableNewChats !== false;
   next.skipLatestRound = Boolean(next.skipLatestRound);
+  next.autoAlignOnDelete = next.autoAlignOnDelete !== false;
   next.assistantAutoCompress = Boolean(next.assistantAutoCompress);
   for (const [key, [label, min, max]] of Object.entries(NUMERIC_FIELDS)) {
     next[key] = Number(next[key]);
@@ -378,6 +380,15 @@ export async function createMemory({ host, store, ui }) {
     onRunSuccess({ chatKey }) {
       if (chatKey) autoErrorNotified.delete(chatKey);
     },
+    onAutoTrim({ fromDelete, oldThrough, newThrough }) {
+      if (!fromDelete || oldThrough <= newThrough) return;
+      host.toast(
+        newThrough > 0
+          ? `记忆已随删楼自动对齐至第 ${newThrough} 轮（原 ${oldThrough} 轮已留保险箱，随时可恢复）`
+          : `记忆已随删楼重置为 0 轮（原 ${oldThrough} 轮已留保险箱，随时可恢复）`,
+        'info',
+      );
+    },
   });
   const gate = createSyncGate({
     engine,
@@ -418,11 +429,17 @@ export async function createMemory({ host, store, ui }) {
     await render(target);
   };
 
+  let pendingDeleteAlign = false;
+  let deleteAlignSeq = 0;
+
   const syncRefresh = async () => {
     if (gate.paused()) { needsSyncAfterPause = true; return; }
+    const fromDelete = pendingDeleteAlign;
+    const seq = deleteAlignSeq;
     try {
       await gate.run(async () => {
-        await engine.sync();
+        await engine.sync(undefined, { fromDelete });
+        if (deleteAlignSeq === seq) pendingDeleteAlign = false;
         memoryDirty = false;
         await refresh();
       });
@@ -2585,7 +2602,12 @@ export async function createMemory({ host, store, ui }) {
       syncCadenceVisuals();
     });
     controls.skipLatestRound = skipLatestToggle.input;
-    cadenceSec.append(autoEnable.wrap, skipLatestToggle.wrap);
+    const autoAlignDeleteToggle = toggle('删楼时自动对齐记忆（大跨度批量删楼也自动回退，原记忆存入 0 Token 保险箱随时可恢复）', current.autoAlignOnDelete !== false, () => {
+      draftSettings = { ...(draftSettings || {}), autoAlignOnDelete: autoAlignDeleteToggle.input.checked };
+      syncCadenceVisuals();
+    });
+    controls.autoAlignOnDelete = autoAlignDeleteToggle.input;
+    cadenceSec.append(autoEnable.wrap, skipLatestToggle.wrap, autoAlignDeleteToggle.wrap);
 
     const activePresetId = detectCadencePreset(current);
     const presetGrid = node('div', undefined, 'yt-preset-grid');
@@ -2663,6 +2685,7 @@ export async function createMemory({ host, store, ui }) {
         preset: controls.preset.value.trim(),
         autoEnableNewChats: controls.autoEnableNewChats.checked,
         skipLatestRound: controls.skipLatestRound.checked,
+        autoAlignOnDelete: controls.autoAlignOnDelete.checked,
         assistantAutoCompress: controls.assistantAutoCompress.checked,
       };
       for (const key of Object.keys(NUMERIC_FIELDS)) next[key] = controls[key].value;
@@ -2949,20 +2972,26 @@ export async function createMemory({ host, store, ui }) {
     }, () => alive && !generation && finished.key === lightChat()?.key, settleMs);
   }));
 
-  const changed = () => {
+  const changed = (fromDelete = false) => {
     memoryDirty = true;
     historyPlan = null;
+    if (fromDelete) {
+      pendingDeleteAlign = true;
+      deleteAlignSeq += 1;
+    }
     gate.cancelScheduled();
     if (gate.paused()) { needsSyncAfterPause = true; return; }
     engine.cancel('剧情已修改，停止旧整理。', false);
     void syncRefresh();
   };
   for (const event of ['MESSAGE_EDITED', 'MESSAGE_SWIPED', 'MESSAGE_DELETED', 'MESSAGE_SWIPE_DELETED']) {
-    cleanups.push(host.on(event, changed));
+    cleanups.push(host.on(event, () => changed(event === 'MESSAGE_DELETED')));
   }
 
   cleanups.push(host.on('CHAT_CHANGED', () => {
     memoryDirty = true;
+    pendingDeleteAlign = false;
+    deleteAlignSeq += 1;
     assistantAnswer = '';
     revisionProposal = null;
     revisionInstructionDraft = '';

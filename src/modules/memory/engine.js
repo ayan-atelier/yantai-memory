@@ -34,15 +34,17 @@ const JDMEngine = (() => {
       return !this.disposed && (this.a.key ? this.a.key() : this.a.context()?.key) === key;
     }
 
-    async sync(epoch = this.operationEpoch) {
+    async sync(epoch = this.operationEpoch, options = {}) {
       return this.serial(async () => {
         if (epoch !== this.operationEpoch || this.disposed) throw new Error(this.cancelReason || '整理已取消。');
         const context = this.a.context();
         if (!context) return null;
         const loaded = await this.a.load(context);
         if (epoch !== this.operationEpoch || !this.current(context.key)) throw new Error('聊天已切换，停止本次操作。');
-        const rounds = C.roundsFrom(context.messages, this.configuration().stripCardMemory !== false);
-        const checked = C.smartReconcile(loaded.state, rounds);
+        const cfg = this.configuration() || {};
+        const rounds = C.roundsFrom(context.messages, cfg.stripCardMemory !== false);
+        const allowLargeTrim = Boolean(options?.fromDelete && cfg.autoAlignOnDelete !== false);
+        const checked = C.smartReconcile(loaded.state, rounds, { allowLargeTrim });
         let state = checked.state;
         if (checked.changed && !loaded.fork) {
           state = await this.a.save(context, state, loaded, () => epoch === this.operationEpoch && this.current(context.key));
@@ -51,6 +53,7 @@ const JDMEngine = (() => {
             this.report(`检测到前文微调，已自动续接原有 ${checked.newThrough} 轮世界书记忆（未清除任何记录）。`, 'info');
           } else if (checked.action === 'trimmed') {
             this.report(`已随删楼对齐至第 ${checked.newThrough} 轮（回退前的 ${checked.oldThrough} 轮完整记忆已存入保险箱，可随时一键恢复）。`, 'info');
+            try { this.hooks.onAutoTrim?.({ ...checked, fromDelete: Boolean(options?.fromDelete) }); } catch { /* ignore hook error */ }
           } else if (checked.action === 'held') {
             this.report(`防丢保护已锁定：世界书已存 ${checked.oldThrough} 轮记忆，多于当前可见 ${rounds.length} 轮，未自动清除原记忆。`, 'info');
           } else if (checked.action === 'unheld') {

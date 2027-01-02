@@ -688,7 +688,7 @@ test('v0.5.5 matchesRoundPrefix verifies round prefix identically to roundsFrom 
   const fs = await import('node:fs');
   const manifest = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
   assert.equal(C.VERSION, manifest.version);
-  assert.equal(C.VERSION, '0.5.9');
+  assert.equal(C.VERSION, '0.5.10');
   const raw = [
     { mes: '开场白', is_user: false, name: '宋仲庭', is_system: false },
     { mes: '欢迎提示', is_user: false, name: 'System', is_system: true, extra: { type: 'welcome' } },
@@ -759,4 +759,51 @@ test('v0.5.9 validateState self-heals externally trimmed batch events (sources=3
   assert.equal(rec.changed, true);
   assert.equal(rec.action, 'reanchored');
   assert.equal(rec.newThrough, 2);
+});
+
+test('v0.5.10 smartReconcile allowLargeTrim auto-aligns multi-round & zero-round deletes into vault while non-delete load stays protected', () => {
+  const raw10 = [];
+  for (let r = 1; r <= 10; r++) {
+    raw10.push(msg(`u${r}`, true), msg(`a${r}`, false));
+  }
+  const rounds10 = C.roundsFrom(raw10);
+  const state = { ...C.emptyState('chat-del-align'), enabled: true };
+  const delta = C.validateDelta({
+    events: Array.from({ length: 10 }, (_, i) => ({ round: i + 1, description: `第${i + 1}轮剧情。` })),
+    chapterTitle: '长线',
+    chapterSummary: '前十轮摘要。',
+    threads: { upsert: [], resolve: [] },
+  }, C.emptyMemory(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 'b1');
+  state.history.push(C.makeBatch(delta, rounds10, 0));
+
+  // 1) 非删楼场景（默认 allowLargeTrim=false）：骤降 7 轮或骤降到 0 轮仍触发防清零保护锁
+  const held3 = C.smartReconcile(state, rounds10.slice(0, 3));
+  assert.equal(held3.action, 'held');
+  assert.equal(held3.state.holdMismatch, true);
+  assert.equal(C.materialize(held3.state).through, 10);
+
+  const held0 = C.smartReconcile(state, []);
+  assert.equal(held0.action, 'held');
+  assert.equal(held0.state.holdMismatch, true);
+
+  // 2) 主动删楼场景（allowLargeTrim=true）：批量删 7 轮（10 -> 3）自动对齐，并将完整 10 轮存入 0 Token 保险箱
+  const trimmed3 = C.smartReconcile(state, rounds10.slice(0, 3), { allowLargeTrim: true });
+  assert.equal(trimmed3.action, 'trimmed');
+  assert.equal(trimmed3.changed, true);
+  assert.equal(trimmed3.oldThrough, 10);
+  assert.equal(trimmed3.newThrough, 3);
+  assert.equal(trimmed3.state.holdMismatch, false);
+  assert.equal(C.materialize(trimmed3.state).through, 3);
+  assert.equal(trimmed3.state.vault?.through, 10, '完整 10 轮原版记忆必须保存在保险箱中');
+
+  // 3) 继续删到 0 轮（删回开场白）：自动重置为 0 轮，保险箱仍完整保留最高的 10 轮备份不被冲掉
+  const trimmed0 = C.smartReconcile(trimmed3.state, [], { allowLargeTrim: true });
+  assert.equal(trimmed0.action, 'trimmed');
+  assert.equal(trimmed0.newThrough, 0);
+  assert.equal(trimmed0.state.holdMismatch, false);
+  assert.equal(trimmed0.state.vault?.through, 10, '连续删楼后保险箱仍必须保留最初完整的 10 轮备份');
+
+  // 4) 误删后仍可 0 请求从保险箱无损恢复全部 10 轮
+  const restored = C.restoreFromVault(trimmed0.state, rounds10);
+  assert.equal(C.materialize(restored).through, 10);
 });

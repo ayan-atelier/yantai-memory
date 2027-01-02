@@ -1,7 +1,7 @@
-/* 砚台 · 记忆插件核心确定性引擎（v0.5.9 · 记忆备份被外力删减轮次时自动自愈不锁死 + 可选暂不总结最新一轮留 1 轮重 Roll 缓冲） */
+/* 砚台 · 记忆插件核心确定性引擎（v0.5.10 · 支持主动删楼/批量删楼自动对齐记忆并自动备份进 0 Token 保险箱 + 保留切卡防清零保护锁） */
 const JDMCore = (() => {
   'use strict';
-  const VERSION = '0.5.9';
+  const VERSION = '0.5.10';
   const MAX_PINNED_FACTS = 24;
   const DEFAULT_CHAPTER_SPAN = 24;
   const DEFAULT_MAX_AUTO_TRIM = 3;
@@ -912,11 +912,13 @@ const JDMCore = (() => {
    * 铁打不丢对齐策略：
    * 1. 完全一致 -> 若此前处于保护锁定态则自动解锁；
    * 2. 轮数未少（>= oldThrough），仅前文改字／修错别字／切换 swipe -> 自动重锚定签名，0 轮丢失；
-   * 3. 尾部小幅删楼悔棋（减少 1—3 轮且聊天非空） -> 精确裁剪至当前轮数，并将完整旧版自动存入 vault 保险箱；
-   * 4. 大幅减少（> 3 轮）或聊天突变为 0 轮 -> 触发防清零保护锁（holdMismatch=true），原世界书记忆一字不删！
+   * 3. 尾部小幅删楼悔棋（减少 1—3 轮且聊天非空），或由主动删楼事件触发且开启大跨度自动对齐（allowLargeTrim=true）
+   *    -> 精确裁剪至当前轮数，并将完整旧版自动存入 vault 保险箱（随时 0 请求一键恢复）；
+   * 4. 非主动删楼场景下的大幅减少（> 3 轮）或聊天突变为 0 轮 -> 触发防清零保护锁（holdMismatch=true），原世界书记忆一字不删！
    */
   function smartReconcile(state, rounds, options = {}) {
     const maxAutoTrim = Number.isInteger(options.maxAutoTrim) ? options.maxAutoTrim : DEFAULT_MAX_AUTO_TRIM;
+    const allowLargeTrim = Boolean(options.allowLargeTrim);
     const oldThrough = materialize(state).through;
     const newCount = Array.isArray(rounds) ? rounds.length : 0;
 
@@ -948,7 +950,7 @@ const JDMCore = (() => {
     }
 
     const drop = oldThrough - newCount;
-    if (newCount > 0 && drop <= maxAutoTrim) {
+    if ((newCount > 0 && drop <= maxAutoTrim) || (allowLargeTrim && drop > 0)) {
       const vault = captureVault(state.vault, state, `删楼回退前备份（共 ${oldThrough} 轮）`);
       const trimmed = { ...trimStateToRounds(state, rounds), vault };
       const afterThrough = materialize(trimmed).through;

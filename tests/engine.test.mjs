@@ -862,3 +862,106 @@ test('v0.5.9 skipLatestRound keeps the newest round buffered for free rerolling 
   const snapManual = await engine.sync();
   assert.equal(snapManual.memory.through, 4, '手动点立即整理应允许归档最新一轮');
 });
+
+test('v0.5.10 engine.sync({ fromDelete: true }) auto-aligns large floor deletions with vault backup and onAutoTrim hook, respecting autoAlignOnDelete toggle', async () => {
+  const books = new Map();
+  const metadata = { yantai_memory_auto_enable_opt_in: true };
+  const messages = [{ mes: '开场白', is_user: false, name: '林深', is_system: false }];
+  for (let r = 1; r <= 12; r++) {
+    messages.push(
+      { mes: `玩家第${r}轮`, is_user: true, name: '玩家', is_system: false },
+      { mes: `林深第${r}轮`, is_user: false, name: '林深', is_system: false },
+    );
+  }
+  const chat = {
+    key: 'chat-auto-align-del',
+    id: '2027-01-02-del',
+    name: '林深',
+    avatar: 'linshen.png',
+    characterId: 0,
+    metadata,
+    context: {
+      chatMetadata: metadata,
+      characters: [{ avatar: 'linshen.png', name: '林深', data: { extensions: { world: '' } } }],
+      updateWorldInfoList: async () => {},
+    },
+    messages,
+  };
+  const host = {
+    context: () => chat.context,
+    currentChat: () => chat,
+    saveMetadata: async () => {},
+    async request(url, { body }) {
+      if (url === '/api/worldinfo/get') return structuredClone(books.get(body.name) || { entries: {} });
+      if (url === '/api/worldinfo/edit') { books.set(body.name, structuredClone(body.data)); return { ok: true }; }
+      if (url === '/api/chats/get') return [{ chat_metadata: structuredClone(metadata) }];
+      return { ok: true };
+    },
+  };
+  let autoAlignEnabled = true;
+  const cfg = () => ({
+    apiMode: 'custom',
+    frequency: 3,
+    batchSize: 12,
+    chapterSpan: 24,
+    historyRounds: 5,
+    depth: 12,
+    maxInputChars: 200000,
+    timeoutSeconds: 60,
+    autoEnableNewChats: true,
+    autoAlignOnDelete: autoAlignEnabled,
+    preset: '测试预设',
+  });
+  const storage = createStorage(host, cfg, { context: () => chat, alive: () => true, cacheBridge: { worldInfoCache: new Map() } });
+  const trimHooks = [];
+  const adapter = {
+    ...storage,
+    context: () => chat,
+    key: () => chat.key,
+    isGenerating: () => false,
+    async payload(_c, msgs) { return { messages: msgs }; },
+    async request(payload) {
+      const req = JSON.parse(payload.messages.at(-1).content);
+      const roundsOut = req.本次必须输出的events轮次;
+      return JSON.stringify({
+        events: roundsOut.map(r => ({ round: r, description: `第${r}轮事件` })),
+        chapterTitle: '序章',
+        chapterSummary: '前十二轮摘要',
+        threads: { upsert: [], resolve: [] },
+      });
+    },
+  };
+  const engine = new Engine(adapter, cfg, () => {}, {
+    onAutoTrim: info => trimHooks.push(info),
+  });
+
+  // 1) 先整理满 12 轮
+  assert.equal(await engine.run(true), true);
+  let snap = await engine.sync();
+  assert.equal(snap.memory.through, 12);
+
+  // 2) 若玩家关闭 autoAlignOnDelete，即便 fromDelete=true 批量删掉 8 轮也维持防丢锁
+  autoAlignEnabled = false;
+  chat.messages.splice(9); // 仅保留开场白 + 4 轮
+  snap = await engine.sync(undefined, { fromDelete: true });
+  assert.equal(snap.state.holdMismatch, true, '关闭 autoAlignOnDelete 时大跨度删楼应维持保护锁');
+  assert.equal(snap.memory.through, 12);
+  assert.equal(trimHooks.length, 0);
+
+  // 3) 开启 autoAlignOnDelete 后，主动删楼同步（fromDelete=true）立即自动对齐至第 4 轮并触发 onAutoTrim
+  autoAlignEnabled = true;
+  snap = await engine.sync(undefined, { fromDelete: true });
+  assert.equal(snap.state.holdMismatch, false);
+  assert.equal(snap.memory.through, 4, '开启自动对齐后应自动裁剪到第 4 轮');
+  assert.equal(snap.state.vault?.through, 12, '原有 12 轮应妥善存入保险箱');
+  assert.equal(trimHooks.length, 1);
+  assert.equal(trimHooks[0].oldThrough, 12);
+  assert.equal(trimHooks[0].newThrough, 4);
+  assert.equal(trimHooks[0].fromDelete, true);
+
+  // 4) 世界书正文同步已立即更新且不包含被删的第 12 轮
+  const savedBook = books.get(metadata.world_info);
+  const bodyEntry = Object.values(savedBook.entries).find(e => e.comment.includes('剧情正文'));
+  assert.doesNotMatch(bodyEntry.content, /第12轮事件/);
+  assert.match(bodyEntry.content, /第4轮事件/);
+});
